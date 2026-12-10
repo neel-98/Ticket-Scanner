@@ -1,12 +1,12 @@
 import { useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
-import { ArrowLeft, ArrowRight, Check, FileSpreadsheet, Upload } from 'lucide-react';
-import { useApp } from '../app/context';
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, FileSpreadsheet, Upload } from 'lucide-react';
 import { importEvent, message } from '../lib/supabase';
+import { formatDate } from '../components/ui';
 import { readSpreadsheet, suggestMapping, validateSheet, type Mapping, type Sheet } from '../lib/parsing';
 
 export function ImportWizard() {
-  const { demo } = useApp(); const navigate = useNavigate();
+  const navigate = useNavigate();
   const [step, setStep] = useState(0); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const [details, setDetails] = useState({ name: '', event_date: '', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, venue: '' });
   const [sheets, setSheets] = useState<Sheet[]>([]); const [sheetIndex, setSheetIndex] = useState(0);
@@ -22,17 +22,57 @@ export function ImportWizard() {
     catch (e) { setError(message(e)); } finally { setBusy(false); }
   };
   const save = async () => {
-    if (demo) { setError('Preview mode cannot save events. Connect Supabase first.'); return; }
     if (!validation || validation.errors.length) return;
     setBusy(true); setError(''); requestId.current ??= crypto.randomUUID();
     try { const id = await importEvent(details, validation.attendees, requestId.current); navigate(`/events/${id}`); }
-    catch (e) { setError(message(e) + ' You can retry safely with the same import request.'); } finally { setBusy(false); }
+    catch (e) { setError(message(e) + ' You can try again safely; the event won’t be created twice.'); } finally { setBusy(false); }
   };
-  return <><Link className="back-link" to="/"><ArrowLeft size={16}/> All events</Link><div className="page-heading"><div><span className="eyebrow">MAKE ROOM FOR A GREAT EVENT</span><h1>Create an event<span className="green">.</span></h1><p className="muted">Bring your attendee list. We’ll take care of the welcome.</p></div></div><div className="wizard-steps">{['Event details', 'Attendee file', 'Map columns', 'Review & create'].map((label, i) => <div className={step === i ? 'current' : step > i ? 'done' : ''} key={label}><span>{step > i ? <Check size={15}/> : i + 1}</span>{label}</div>)}</div><section className="panel wizard-panel">{error && <div className="alert error" role="alert">{error}</div>}
-    {step === 0 && <form onSubmit={e => { e.preventDefault(); try { new Intl.DateTimeFormat(undefined, { timeZone: details.timezone }); setError(''); setStep(1); } catch { setError('Enter a valid IANA timezone, such as America/New_York.'); } }}><h2>First, the essentials.</h2><p className="muted">Give your team the details they need.</p><label>Event name<input required maxLength={200} value={details.name} onChange={e => changeDetails('name', e.target.value)} placeholder="e.g. Community Gala 2026"/></label><div className="form-grid"><label>Event date<input type="date" required value={details.event_date} onChange={e => changeDetails('event_date', e.target.value)}/></label><label>Event timezone<input required value={details.timezone} onChange={e => changeDetails('timezone', e.target.value)} placeholder="America/New_York"/></label></div><label>Venue <span className="muted">(optional)</span><input maxLength={300} value={details.venue} onChange={e => changeDetails('venue', e.target.value)} placeholder="Where are we gathering?"/></label><div className="wizard-actions"><span/><button className="button primary">Continue <ArrowRight size={17}/></button></div></form>}
-    {step === 1 && <><h2>Bring your guest list.</h2><p className="muted">CSV or Excel (.xlsx), up to 5 MB and 5,000 attendees.</p><label className="upload-zone"><Upload size={35}/><strong>{busy ? 'Reading your file…' : filename || 'Choose your attendee file'}</strong><span>Ticket codes must be the exact text encoded in your existing QR codes.</span><input type="file" accept=".csv,.xlsx" disabled={busy} onChange={e => void upload(e.target.files?.[0])}/></label>{sheets.length > 0 && <label>Worksheet<select value={sheetIndex} onChange={e => { const index = +e.target.value; setSheetIndex(index); setMapping(suggestMapping(sheets[index].headers)); requestId.current = null; }}>{sheets.map((s, i) => <option key={i} value={i}>{s.name} · {s.rows.length} source rows</option>)}</select></label>}<div className="info-note"><FileSpreadsheet size={19}/><span>We parse the file in your browser. QR images and unmapped formula columns are ignored. The original file is not stored or modified.</span></div><div className="wizard-actions"><button className="button secondary" onClick={() => setStep(0)}>Back</button><button className="button primary" disabled={!sheets.length || busy} onClick={() => setStep(2)}>Map columns <ArrowRight size={17}/></button></div></>}
-    {step === 2 && sheet && <><h2>Match your columns.</h2><p className="muted">Map ticket code and attendee name. Email is optional: select Skip to leave emails out, even if your file includes them. Files with just names and ticket codes are welcome.</p>{([['ticket', 'Ticket code *'], ['name', 'Full name'], ['first', 'First name (if no full name)'], ['last', 'Last name (if no full name)'], ['email', 'Email (optional)']] as const).map(([field, label]) => <label key={field}>{label}<select value={mapping[field]} onChange={e => { setMapping(m => ({ ...m, [field]: +e.target.value })); requestId.current = null; }}><option value={-1}>{field === 'email' ? 'Skip — don’t import emails' : 'Not mapped'}</option>{sheet.headers.map((h, i) => <option key={i} value={i}>{i + 1}. {h || '(blank heading)'}</option>)}</select></label>)}<div className="wizard-actions"><button className="button secondary" onClick={() => setStep(1)}>Back</button><button className="button primary" onClick={() => setStep(3)}>Review import <ArrowRight size={17}/></button></div></>}
-    {step === 3 && mapping.email < 0 && <div className="info-note">Email skipped. No email addresses will be saved to the database.</div>}
-    {step === 3 && validation && <><h2>A quick look before we begin.</h2><p className="muted">{details.name} · {validation.attendees.length} attendees · {validation.skipped} blank rows skipped</p>{validation.errors.length > 0 && <div className="alert error"><strong>{validation.errors.length} issue(s) to fix</strong><ul>{validation.errors.slice(0, 30).map((e, i) => <li key={i}>{e}</li>)}</ul>{validation.errors.length > 30 && <p>Showing first 30 issues. Correct the source file and upload again.</p>}</div>}{validation.warnings.length > 0 && <div className="alert warning"><strong>Check numeric ticket codes before confirming.</strong><ul>{validation.warnings.slice(0, 10).map((w,i) => <li key={i}>{w}</li>)}</ul></div>}<div className="table-scroll"><table><thead><tr><th>Ticket code</th><th>Attendee name</th><th>Email</th></tr></thead><tbody>{validation.attendees.slice(0, 10).map((a, i) => <tr key={i}><td className="mono">{a.ticket_code}</td><td>{a.name}</td><td>{a.email || '—'}</td></tr>)}</tbody></table></div><p className="small muted">Preview shows the first 10 attendees. The complete import is saved together, or not at all.</p><div className="wizard-actions"><button className="button secondary" disabled={busy} onClick={() => setStep(2)}>Back</button><button className="button primary" disabled={busy || validation.errors.length > 0} onClick={() => void save()}>{busy ? 'Creating event…' : 'Confirm & create event'} <Check size={17}/></button></div></>}
-  </section></>;
+  const steps = ['Details', 'Guest list', 'Columns', 'Review'];
+  const fieldLabels = [['ticket', 'Ticket code', 'The exact text inside each QR code.'], ['name', 'Full name', ''], ['first', 'First name', 'Only if there’s no full-name column.'], ['last', 'Last name', 'Only if there’s no full-name column.'], ['email', 'Email', 'Optional.']] as const;
+  return <>
+    <Link className="back-link" to="/"><ArrowLeft size={16}/>Events</Link>
+    <header className="page-header"><div><h1>New event</h1><p className="muted">Add the details, then import the guest list you sent tickets to.</p></div></header>
+    <ol className="stepper" aria-label="Steps">{steps.map((label, i) => <li key={label} className={step === i ? 'current' : step > i ? 'done' : ''} aria-current={step === i ? 'step' : undefined}><span>{step > i ? <Check size={14}/> : i + 1}</span>{label}</li>)}</ol>
+    <section className="panel wizard">
+      {error && <div className="alert error" role="alert">{error}</div>}
+      {step === 0 && <form className="form-stack" onSubmit={e => { e.preventDefault(); try { new Intl.DateTimeFormat(undefined, { timeZone: details.timezone }); setError(''); setStep(1); } catch { setError('Choose a valid timezone.'); } }}>
+        <h2>Event details</h2>
+        <label className="field"><span>Event name</span><input required maxLength={200} value={details.name} onChange={e => changeDetails('name', e.target.value)} placeholder="Annual Gala 2026" autoFocus/></label>
+        <div className="form-grid">
+          <label className="field"><span>Date</span><input type="date" required value={details.event_date} onChange={e => changeDetails('event_date', e.target.value)}/></label>
+          <label className="field"><span>Timezone</span>{timezones.length ? <select required value={details.timezone} onChange={e => changeDetails('timezone', e.target.value)}>{(timezones.includes(details.timezone) ? timezones : [details.timezone, ...timezones]).map(z => <option key={z} value={z}>{z.replace(/_/g, ' ')}</option>)}</select>
+            : <input required value={details.timezone} onChange={e => changeDetails('timezone', e.target.value)} placeholder="America/Regina"/>}<small>Check-in times are shown in this timezone.</small></label>
+        </div>
+        <label className="field"><span>Venue <span className="muted">(optional)</span></span><input maxLength={300} value={details.venue} onChange={e => changeDetails('venue', e.target.value)} placeholder="Venue name or address"/></label>
+        <div className="wizard-actions"><span/><button className="button primary">Continue<ArrowRight size={16}/></button></div>
+      </form>}
+      {step === 1 && <>
+        <h2>Guest list</h2>
+        <p className="muted">A CSV or Excel (.xlsx) file with one row per guest and headings in the first row. Up to 5 MB and 5,000 guests.</p>
+        <label className={`dropzone${busy ? ' busy' : ''}`}><Upload size={28}/><strong>{busy ? 'Reading file…' : filename || 'Choose a file'}</strong><span>{filename ? 'Choose another file to replace it.' : 'Your file is read in this browser. Only the mapped columns are saved.'}</span><input type="file" accept=".csv,.xlsx" disabled={busy} onChange={e => void upload(e.target.files?.[0])}/></label>
+        {sheets.length > 1 && <label className="field"><span>Worksheet</span><select value={sheetIndex} onChange={e => { const index = +e.target.value; setSheetIndex(index); setMapping(suggestMapping(sheets[index].headers)); requestId.current = null; }}>{sheets.map((s, i) => <option key={i} value={i}>{s.name} ({s.rows.length} rows)</option>)}</select></label>}
+        <div className="alert info"><FileSpreadsheet size={17}/><span>Ticket codes must be the exact text inside each guest’s QR code. In Excel, format that column as Text so leading zeros are kept.</span></div>
+        <div className="wizard-actions"><button className="button secondary" onClick={() => setStep(0)}>Back</button><button className="button primary" disabled={!sheets.length || busy} onClick={() => setStep(2)}>Continue<ArrowRight size={16}/></button></div>
+      </>}
+      {step === 2 && sheet && <>
+        <h2>Match columns</h2>
+        <p className="muted">Tell us which columns hold each detail. We’ve guessed where we could.</p>
+        <div className="mapping-grid">{fieldLabels.map(([field, label, hint]) => <label key={field} className="field"><span>{label}{field === 'ticket' && <span className="required"> *</span>}</span>
+          <select value={mapping[field]} onChange={e => { setMapping(m => ({ ...m, [field]: +e.target.value })); requestId.current = null; }}><option value={-1}>{field === 'email' ? 'Don’t import' : 'Not used'}</option>{sheet.headers.map((h, i) => <option key={i} value={i}>{h || `Column ${i + 1}`}</option>)}</select>{hint && <small>{hint}</small>}</label>)}</div>
+        <div className="wizard-actions"><button className="button secondary" onClick={() => setStep(1)}>Back</button><button className="button primary" onClick={() => setStep(3)}>Review<ArrowRight size={16}/></button></div>
+      </>}
+      {step === 3 && validation && <>
+        <h2>Review</h2>
+        <dl className="review-summary"><div><dt>Event</dt><dd>{details.name}</dd></div><div><dt>Date</dt><dd>{details.event_date ? formatDate(details.event_date) : '—'}</dd></div><div><dt>Guests</dt><dd>{validation.attendees.length.toLocaleString()}</dd></div><div><dt>Emails</dt><dd>{mapping.email < 0 ? 'Not imported' : 'Imported'}</dd></div></dl>
+        {validation.skipped > 0 && <p className="muted small">{validation.skipped} empty rows were skipped.</p>}
+        {validation.errors.length > 0 && <div className="alert error"><div><strong>Fix {validation.errors.length === 1 ? 'this issue' : `these ${validation.errors.length} issues`} in your file, then upload it again</strong><ul>{validation.errors.slice(0, 30).map((e, i) => <li key={i}>{e}</li>)}</ul>{validation.errors.length > 30 && <p>And {validation.errors.length - 30} more.</p>}</div></div>}
+        {validation.warnings.length > 0 && <div className="alert warning"><AlertTriangle size={17}/><div><strong>Check these ticket codes</strong><ul>{validation.warnings.slice(0, 10).map((w, i) => <li key={i}>{w}</li>)}</ul></div></div>}
+        {validation.attendees.length > 0 && <div className="table-wrap"><table className="preview-table"><thead><tr><th>Ticket code</th><th>Name</th><th>Email</th></tr></thead><tbody>{validation.attendees.slice(0, 10).map((a, i) => <tr key={i}><td className="mono">{a.ticket_code}</td><td>{a.name}</td><td>{a.email || <span className="muted">—</span>}</td></tr>)}</tbody></table></div>}
+        {validation.attendees.length > 10 && <p className="muted small">Showing the first 10 of {validation.attendees.length.toLocaleString()} guests.</p>}
+        <div className="wizard-actions"><button className="button secondary" disabled={busy} onClick={() => setStep(2)}>Back</button><button className="button primary" disabled={busy || validation.errors.length > 0} onClick={() => void save()}>{busy ? 'Creating…' : 'Create event'}<Check size={16}/></button></div>
+      </>}
+    </section>
+  </>;
 }
+
+const timezones: string[] = (() => { try { return Intl.supportedValuesOf('timeZone'); } catch { return []; } })();

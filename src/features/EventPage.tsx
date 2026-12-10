@@ -1,41 +1,51 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Archive, ArchiveRestore, ArrowLeft, Check, Copy, Download, Mail, MapPin, Printer, RefreshCw, ScanLine, Search, Send, Trash2, Undo2, UserMinus, Users, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, CalendarDays, Copy, Download, FileDown, Globe2, Mail, MapPin, Printer, QrCode, RefreshCw, ScanLine, Search, Send, Trash2, Undo2, UserMinus, UserPlus, Users, X } from 'lucide-react';
 import { useApp } from '../app/context';
 import { client, checkIn, getAttendees, inviteLink, inviteStaff, listEventTeam, listEvents, message, removeStaff, revokeInvite } from '../lib/supabase';
 import { downloadCsv, formatTime, printList } from '../lib/exports';
 import { admissionToIso } from '../lib/timezone';
-import { demoAttendees, demoEvents } from '../lib/demo';
+import { EmptyState, Modal, formatDate, useConfirm } from '../components/ui';
 import type { Attendee, EventRecord, TeamMember } from '../types';
 const Scanner = lazy(() => import('./Scanner').then(module => ({ default: module.Scanner })));
+const PAGE_SIZE = 50;
 
 export function EventPage() {
-  const { eventId } = useParams(); const { demo, profile } = useApp(); const navigate = useNavigate();
+  const { eventId } = useParams(); const { profile } = useApp(); const navigate = useNavigate(); const confirm = useConfirm();
   const [event, setEvent] = useState<EventRecord | null>(null); const [attendees, setAttendees] = useState<Attendee[]>([]);
-  const [loading, setLoading] = useState(true); const [error, setError] = useState(''); const [notice, setNotice] = useState('');
-  const [query, setQuery] = useState(''); const [filter, setFilter] = useState('all'); const [page, setPage] = useState(0);
+  const [loading, setLoading] = useState(true); const [refreshing, setRefreshing] = useState(false);
+  const [error, setError] = useState(''); const [notice, setNotice] = useState('');
+  const [query, setQuery] = useState(''); const [filter, setFilter] = useState<'all' | 'arrived' | 'waiting'>('all'); const [page, setPage] = useState(0);
   const [scanner, setScanner] = useState(false); const [selected, setSelected] = useState<Attendee | null>(null);
-  const [undo, setUndo] = useState(false); const [admissionTime, setAdmissionTime] = useState(''); const [busy, setBusy] = useState(false);
-  const [team, setTeam] = useState<TeamMember[]>([]); const [inviteEmail, setInviteEmail] = useState(''); const [teamNotice, setTeamNotice] = useState(''); const [teamOpen, setTeamOpen] = useState(true);
+  const [undo, setUndo] = useState(false); const [admissionTime, setAdmissionTime] = useState(''); const [modalError, setModalError] = useState('');
+  const [busy, setBusy] = useState(false); const [deleting, setDeleting] = useState(false);
+  const [team, setTeam] = useState<TeamMember[]>([]); const [inviteEmail, setInviteEmail] = useState('');
+  const [teamNotice, setTeamNotice] = useState(''); const [teamError, setTeamError] = useState('');
   const [ticketProgress, setTicketProgress] = useState<string | null>(null);
   const pending = useRef<{ id: string; attendee: string; undo: boolean; time: string | null; version: number } | null>(null);
+
   const refresh = useCallback(async () => {
     if (!eventId) return;
+    setRefreshing(true);
     try {
-      const [events, rows] = await Promise.all([demo ? Promise.resolve(demoEvents) : listEvents(), demo ? Promise.resolve(demoAttendees.map(a => ({ ...a, event_id: eventId }))) : getAttendees(eventId)]);
+      const [events, rows] = await Promise.all([listEvents(), getAttendees(eventId)]);
       const current = events.find(e => e.id === eventId);
-      if (!current) throw new Error('Event not found or access denied.');
+      if (!current) throw new Error('This event doesn’t exist or you don’t have access to it.');
       setEvent(current); setAttendees(rows); setError('');
-      setTeam(!demo && current.can_manage ? await listEventTeam(eventId) : []);
-    } catch (e) { setError(message(e)); } finally { setLoading(false); }
-  }, [eventId, demo]);
+      setTeam(current.can_manage ? await listEventTeam(eventId) : []);
+    } catch (e) { setError(message(e)); } finally { setLoading(false); setRefreshing(false); }
+  }, [eventId]);
   useEffect(() => { setEvent(null); setLoading(true); void refresh(); }, [refresh]);
+
   // Organiser powers are per event: its creator (or an administrator) manages it; invited staff only check in.
   const organiser = !!event?.can_manage;
   const creator = event?.created_by === profile.user_id;
+  const archived = !!event?.archived_at;
+
+  const openAttendance = (a: Attendee, isUndo: boolean) => { setSelected(a); setUndo(isUndo); setAdmissionTime(''); pending.current = null; setModalError(''); };
   const changeAttendance = async () => {
-    if (!selected || !event || demo || busy) return;
-    setBusy(true); setNotice('');
+    if (!selected || !event || busy) return;
+    setBusy(true); setNotice(''); setModalError('');
     try {
       if (!pending.current) pending.current = { id: crypto.randomUUID(), attendee: selected.id, undo, time: admissionTime ? admissionToIso(admissionTime, event.timezone) : null, version: selected.version };
       const request = pending.current;
@@ -45,86 +55,192 @@ export function EventPage() {
         setNotice(`Check-in undone for ${selected.name}.`);
       } else {
         const outcome = await checkIn(event.id, selected.ticket_code, request.id, 'manual', request.time);
-        setNotice(outcome.status === 'checked_in' ? `Check-in confirmed for ${outcome.name}.` : outcome.status === 'already_checked_in' ? `${outcome.name} was already checked in at ${formatTime(outcome.checked_in_at, event.timezone)}. Nothing was overwritten.` : 'Ticket not found.');
+        setNotice(outcome.status === 'checked_in' ? `${outcome.name} is checked in.` : outcome.status === 'already_checked_in' ? `${outcome.name} was already checked in at ${formatTime(outcome.checked_in_at, event.timezone)}. Nothing was changed.` : 'That ticket wasn’t found.');
       }
       setSelected(null); pending.current = null; await refresh();
-    } catch (e) { setError('Unable to confirm attendance change. ' + message(e) + ' Retry the same request to confirm its saved outcome.'); }
+    } catch (e) { setModalError(`${message(e)} Try again: the same request is reused, so it can’t be recorded twice.`); }
     finally { setBusy(false); }
   };
-  const openAttendance = (a: Attendee, isUndo: boolean) => { setSelected(a); setUndo(isUndo); setAdmissionTime(''); pending.current = null; setError(''); };
-  const manageEvent = async (action: 'archive' | 'unarchive' | 'delete') => {
-    if (!event || demo || busy || !creator) return;
-    const confirmation = action === 'delete'
-      ? `Permanently delete “${event.name}”? This will delete its guest list, staff assignments, and all check-in history. This cannot be undone.`
-      : action === 'archive'
-        ? `Archive “${event.name}”? It will become read-only. You can unarchive it later.`
-        : `Unarchive “${event.name}”? Check-ins and staff assignments will be enabled again.`;
-    if (!window.confirm(confirmation)) return;
+
+  const setArchived = async (value: boolean) => {
+    if (!event || busy || !creator) return;
+    const ok = await confirm(value
+      ? { title: 'Archive this event?', confirmLabel: 'Archive event', body: <>“{event.name}” becomes read-only: no check-ins or staff changes. Guests and history are kept, and you can unarchive it any time.</> }
+      : { title: 'Unarchive this event?', confirmLabel: 'Unarchive', body: <>Check-ins and staff changes will be enabled again for “{event.name}”.</> });
+    if (!ok) return;
     setBusy(true); setError(''); setNotice('');
     try {
-      const { error } = await client().rpc(`${action}_event`, { p_event_id: event.id });
+      const { error } = await client().rpc(value ? 'archive_event' : 'unarchive_event', { p_event_id: event.id });
       if (error) throw error;
-      if (action === 'delete') { navigate('/', { replace: true }); return; }
-      setNotice(action === 'archive' ? 'Event archived. It is now read-only.' : 'Event unarchived. Check-ins are enabled again.');
+      setNotice(value ? 'Event archived. It’s now read-only.' : 'Event unarchived. Check-ins are enabled again.');
       await refresh();
-    }
-    catch (e) { setError(message(e)); } finally { setBusy(false); }
+    } catch (e) { setError(message(e)); } finally { setBusy(false); }
   };
+
   const changeTeam = async (action: () => Promise<unknown>, done: string | (() => string)) => {
     if (!event || busy) return;
-    setBusy(true); setError(''); setTeamNotice('');
+    setBusy(true); setTeamError(''); setTeamNotice('');
     try { await action(); setTeamNotice(typeof done === 'string' ? done : done()); setTeam(await listEventTeam(event.id)); }
-    catch (e) { setError(message(e)); } finally { setBusy(false); }
+    catch (e) { setTeamError(message(e)); } finally { setBusy(false); }
   };
   const sendInvite = (email: string) => {
     if (!event) return;
     let outcome: Awaited<ReturnType<typeof inviteStaff>> | undefined;
     void changeTeam(async () => { outcome = await inviteStaff(event.id, email); setInviteEmail(''); },
-      () => outcome?.emailed ? `Invitation emailed to ${email}. It’s waiting for them when they sign in.`
-        : `Invitation saved for ${email}, but the email was not sent${outcome?.reason ? ` (${outcome.reason})` : ''}. Share the link below with them instead.`);
-  };
-  const invite = (e: React.FormEvent) => {
-    e.preventDefault();
-    const email = inviteEmail.trim().toLowerCase();
-    if (email) sendInvite(email);
+      () => outcome?.emailed ? `Invitation sent to ${email}.`
+        : `Invitation saved for ${email}, but the email couldn’t be sent${outcome?.reason ? ` (${outcome.reason})` : ''}. Use Copy link to share it yourself.`);
   };
   const copyLink = async (email: string) => {
     try { await navigator.clipboard.writeText(inviteLink(email)); setTeamNotice(`Invitation link for ${email} copied.`); }
     catch { setTeamNotice(`Copy this link for ${email}: ${inviteLink(email)}`); }
   };
-  const mailto = (email: string) => event ? `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(`Help with check-in at ${event.name}`)}&body=${encodeURIComponent(`Hi,\n\nI’d like you to help check guests in at ${event.name} on ${event.event_date}.\n\nOpen this link, then create an account (or sign in) with this email address to accept:\n${inviteLink(email)}\n\nThanks!`)}` : '#';
-  const staff = team.filter(t => t.kind === 'staff'); const invites = team.filter(t => t.kind === 'invite');
+  const mailto = (email: string) => event ? `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(`Help with check-in at ${event.name}`)}&body=${encodeURIComponent(`Hi,\n\nCould you help check guests in at ${event.name} on ${formatDate(event.event_date)}?\n\nOpen this link and sign in, or create an account, with this email address to accept:\n${inviteLink(email)}\n\nThanks!`)}` : '#';
+  const removeMember = async (member: TeamMember) => {
+    if (!event || !await confirm({ title: 'Remove from event?', confirmLabel: 'Remove', danger: true, body: <><strong>{member.email}</strong> will lose access to this event immediately. Check-ins they recorded are kept.</> })) return;
+    void changeTeam(() => removeStaff(event.id, member.id), `${member.email} was removed.`);
+  };
+
   const exportTickets = async () => {
     if (!event || ticketProgress !== null) return;
-    setTicketProgress('Preparing tickets…'); setError(''); setNotice('');
+    setTicketProgress('Preparing…'); setError(''); setNotice('');
     try {
       const { downloadTickets, ticketFolderName } = await import('../lib/tickets');
-      await downloadTickets(event, attendees, (completed, total) => setTicketProgress(completed === total ? 'Packaging tickets…' : `Generating ${completed} / ${total}…`));
-      setNotice(`Downloaded ${attendees.length} QR tickets. Extract the ZIP and upload its ${ticketFolderName(event)} folder to OneDrive to attach tickets in Power Automate.`);
-    } catch (e) { setError('Unable to download QR tickets. ' + message(e)); }
+      await downloadTickets(event, attendees, (completed, total) => setTicketProgress(completed === total ? 'Packaging…' : `${completed} of ${total}…`));
+      setNotice(`Downloaded ${attendees.length} QR tickets. To email them with Power Automate, extract the ZIP and upload the ${ticketFolderName(event)} folder to OneDrive.`);
+    } catch (e) { setError('Couldn’t create QR tickets. ' + message(e)); }
     finally { setTicketProgress(null); }
   };
-  if (loading) return <div className="empty">Opening event…</div>;
-  if (!event) return <><Link className="back-link" to="/">← All events</Link><div className="alert error">{error}<button onClick={() => void refresh()}>Retry</button></div></>;
-  const filtered = attendees.filter(a => [a.name, a.ticket_code, a.email ?? ''].some(s => s.toLowerCase().includes(query.toLowerCase())) && (filter === 'all' || (filter === 'arrived' ? !!a.checked_in_at : !a.checked_in_at)));
-  const rows = filtered.slice(page * 50, (page + 1) * 50);
-  return <><Link className="back-link" to="/"><ArrowLeft size={16}/> All events</Link><div className="page-heading"><div><span className="eyebrow">{event.archived_at ? 'ARCHIVED · READ ONLY' : 'YOUR CHECK-IN DESK'}</span><h1>{event.name}<span className="green">.</span></h1><p className="muted event-meta">{event.event_date} · {event.timezone} <MapPin size={15}/>{event.venue || 'No venue specified'}</p></div><button className="button primary" disabled={!!event.archived_at} onClick={() => setScanner(true)}><ScanLine size={18}/> Start scanner</button></div>{error && <div className="alert error" role="alert">{error}</div>}{notice && <div className="alert success" role="status">{notice}</div>}
-    <div className="event-summary"><div><Users size={21}/><strong>{event.attendee_count}</strong><span>Registered guests</span></div><div><Check size={21}/><strong>{event.checked_in_count}</strong><span>Checked in</span></div><div><strong>{Number(event.attendee_count) - Number(event.checked_in_count)}</strong><span>Still to arrive</span></div></div>
-    {organiser && <div className="info-note"><Download size={20}/><div><button className="button secondary" disabled={ticketProgress !== null || !attendees.length} onClick={() => void exportTickets()}>{ticketProgress ?? 'Download QR tickets (ZIP)'}</button><p className="small muted" role="status">Generates PNGs for all guests locally using their exact ticket codes. Includes a OneDrive file-path CSV for Power Automate. No external QR service is used.</p></div></div>}
-    {organiser && <div className="event-actions"><button className="button secondary" onClick={() => downloadCsv(event, attendees)}><Download size={16}/> Export attendance</button><button className="button secondary" onClick={() => { try { printList(event, attendees); } catch (e) { setError(message(e)); } }}><Printer size={16}/> Print backup list</button>{creator && <><button className="button secondary" disabled={demo || busy} onClick={() => void manageEvent(event.archived_at ? 'unarchive' : 'archive')}>{event.archived_at ? <ArchiveRestore size={16}/> : <Archive size={16}/>} {event.archived_at ? 'Unarchive event' : 'Archive event'}</button><button className="button danger" disabled={demo || busy} onClick={() => void manageEvent('delete')}><Trash2 size={16}/> Delete event</button></>}</div>}
-    <section className="panel attendee-panel"><div className="section-heading"><h2>Guest list <span className="count-pill">{attendees.length}</span></h2><button className="icon-button" aria-label="Refresh attendance" onClick={() => void refresh()}><RefreshCw size={18}/></button></div><div className="toolbar"><div className="tabs">{[['all', 'All guests'], ['arrived', 'Checked in'], ['waiting', 'Not arrived']].map(([value, label]) => <button className={filter === value ? 'selected' : ''} key={value} onClick={() => { setFilter(value); setPage(0); }}>{label}</button>)}</div><div className="search-field"><Search size={17}/><input aria-label="Search attendees" placeholder="Name, email or ticket code…" value={query} onChange={e => { setQuery(e.target.value); setPage(0); }}/></div></div><div className="table-scroll"><table><thead><tr><th>Guest</th><th>Ticket code</th><th>Status</th><th>Check-in time</th><th>Action</th></tr></thead><tbody>{rows.map(a => <tr key={a.id}><td><strong>{a.name}</strong><small className="table-email">{a.email || 'No email'}</small></td><td className="mono">{a.ticket_code}</td><td><span className={`status-pill ${a.checked_in_at ? 'arrived' : ''}`}>{a.checked_in_at ? 'Checked in' : 'Not arrived'}</span></td><td>{formatTime(a.checked_in_at, event.timezone)}{a.checkin_method && <small className="table-email">{a.checkin_method === 'qr' ? 'QR scan' : 'Manual admission'}</small>}</td><td>{a.checked_in_at ? organiser && <button className="text-button" disabled={demo || !!event.archived_at} onClick={() => openAttendance(a, true)}><Undo2 size={14}/>Undo</button> : <button className="text-button" disabled={demo || !!event.archived_at} onClick={() => openAttendance(a, false)}>Check in</button>}</td></tr>)}</tbody></table>{!rows.length && <div className="empty">No guests match this search.</div>}</div><div className="pagination"><span>{filtered.length} guests · {event.timezone}</span><button disabled={page === 0} onClick={() => setPage(n => n - 1)}>Previous</button><span>Page {page + 1}</span><button disabled={(page + 1) * 50 >= filtered.length} onClick={() => setPage(n => n + 1)}>Next</button></div></section>
-    {organiser && <><div className="info-note"><Printer size={20}/><span><strong>Keep a paper backup at the entrance.</strong> Record admission times during an outage, then use manual check-in with the observed time before resuming scanning. Exports are snapshots.</span></div><details className="panel staff-panel" open={teamOpen} onToggle={e => setTeamOpen(e.currentTarget.open)}><summary>Check-in staff <span className="count-pill">{staff.length}</span>{invites.length > 0 && <span className="count-pill pending">{invites.length} invited</span>}</summary>
-      <p className="muted small">Invite people by email. They get a link, accept after signing in (new people choose a password first), and can then see the guest list and check guests in. Only you can undo check-ins, export, or manage this event.</p>
-      {demo ? <p className="muted">Staff invitations become available when Supabase is connected.</p> : <>
-        <form className="invite-form" onSubmit={invite}><label>Email address<input type="email" required maxLength={320} value={inviteEmail} disabled={busy || !!event.archived_at} onChange={e => setInviteEmail(e.target.value)} placeholder="colleague@example.com"/></label><button className="button primary" disabled={busy || !!event.archived_at || !inviteEmail.trim()}><Send size={16}/> Invite</button></form>
-        {event.archived_at && <p className="muted small">Unarchive this event to change its staff.</p>}
+
+  if (loading) return <div className="page-loading" role="status"><span className="spinner"/>Loading event…</div>;
+  if (!event) return <><Link className="back-link" to="/"><ArrowLeft size={16}/>Events</Link>
+    <EmptyState icon={<CalendarDays size={26}/>} title="Event unavailable" action={<button className="button secondary" onClick={() => { setLoading(true); void refresh(); }}><RefreshCw size={16}/>Try again</button>}>{error}</EmptyState></>;
+
+  const search = query.trim().toLowerCase();
+  const filtered = attendees.filter(a => (!search || [a.name, a.ticket_code, a.email ?? ''].some(s => s.toLowerCase().includes(search)))
+    && (filter === 'all' || (filter === 'arrived' ? !!a.checked_in_at : !a.checked_in_at)));
+  const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE)); const currentPage = Math.min(page, pages - 1);
+  const rows = filtered.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
+  const total = Number(event.attendee_count); const checked = Number(event.checked_in_count);
+  const percent = total ? Math.round(checked / total * 100) : 0;
+  const staff = team.filter(t => t.kind === 'staff'); const invites = team.filter(t => t.kind === 'invite');
+
+  return <>
+    <Link className="back-link" to="/"><ArrowLeft size={16}/>Events</Link>
+    <header className="page-header">
+      <div>
+        <div className="badges">{archived && <span className="badge neutral">Archived</span>}{!organiser && <span className="badge accent">Check-in staff</span>}</div>
+        <h1>{event.name}</h1>
+        <p className="meta-line"><span><CalendarDays size={15}/>{formatDate(event.event_date)}</span>{event.venue && <span><MapPin size={15}/>{event.venue}</span>}<span><Globe2 size={15}/>{event.timezone.replace(/_/g, ' ')}</span></p>
+      </div>
+      <button className="button primary large" disabled={archived} onClick={() => setScanner(true)}><ScanLine size={19}/>Scan tickets</button>
+    </header>
+    {archived && <div className="alert info">This event is archived and read-only.{creator && <> <button className="link-button" disabled={busy} onClick={() => void setArchived(false)}>Unarchive</button></>}</div>}
+    {error && <div className="alert error" role="alert">{error}<button className="alert-close" aria-label="Dismiss" onClick={() => setError('')}><X size={15}/></button></div>}
+    {notice && <div className="alert success" role="status">{notice}<button className="alert-close" aria-label="Dismiss" onClick={() => setNotice('')}><X size={15}/></button></div>}
+
+    <section className="stat-row event-stats" aria-label="Attendance">
+      <div className="stat"><span>Guests</span><strong>{total.toLocaleString()}</strong></div>
+      <div className="stat"><span>Checked in</span><strong>{checked.toLocaleString()}<small>{percent}%</small></strong></div>
+      <div className="stat"><span>Not arrived</span><strong>{(total - checked).toLocaleString()}</strong></div>
+      <div className="progress large" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="Checked in"><span style={{ width: `${percent}%` }}/></div>
+    </section>
+
+    <section className="panel">
+      <div className="panel-header"><h2>Guest list</h2><button className="icon-button" aria-label="Refresh guest list" title="Refresh" disabled={refreshing} onClick={() => void refresh()}><RefreshCw size={17} className={refreshing ? 'spin' : ''}/></button></div>
+      <div className="toolbar">
+        <div className="segmented" role="tablist" aria-label="Filter guests">{([['all', 'All', total], ['arrived', 'Checked in', checked], ['waiting', 'Not arrived', total - checked]] as const).map(([value, label, count]) =>
+          <button key={value} role="tab" aria-selected={filter === value} className={filter === value ? 'selected' : ''} onClick={() => { setFilter(value); setPage(0); }}>{label}<span className="segmented-count">{count}</span></button>)}</div>
+        <label className="search"><Search size={16}/><input type="search" aria-label="Search guests" placeholder="Name, email or ticket code" value={query} onChange={e => { setQuery(e.target.value); setPage(0); }}/></label>
+      </div>
+      {rows.length ? <div className="table-wrap"><table className="guest-table">
+        <thead><tr><th>Guest</th><th>Ticket</th><th>Status</th><th>Checked in</th><th><span className="sr-only">Actions</span></th></tr></thead>
+        <tbody>{rows.map(a => <tr key={a.id}>
+          <td><strong>{a.name}</strong>{a.email && <small>{a.email}</small>}</td>
+          <td className="mono" data-label="Ticket">{a.ticket_code}</td>
+          <td data-label="Status"><span className={`badge ${a.checked_in_at ? 'success' : 'neutral'}`}>{a.checked_in_at ? 'Checked in' : 'Not arrived'}</span></td>
+          <td data-label="Checked in">{a.checked_in_at ? <>{formatTime(a.checked_in_at, event.timezone)}<small>{a.checkin_method === 'qr' ? 'QR scan' : 'Manual'}</small></> : <span className="muted">—</span>}</td>
+          <td className="row-actions">{a.checked_in_at
+            ? organiser && <button className="button ghost small" disabled={archived} onClick={() => openAttendance(a, true)}><Undo2 size={14}/>Undo</button>
+            : <button className="button secondary small" disabled={archived} onClick={() => openAttendance(a, false)}>Check in</button>}</td>
+        </tr>)}</tbody>
+      </table></div> : <EmptyState icon={<Users size={24}/>} title={search ? 'No guests match your search' : filter === 'arrived' ? 'No one has checked in yet' : 'Everyone has arrived'}/>}
+      {filtered.length > PAGE_SIZE && <div className="pagination"><span>{currentPage * PAGE_SIZE + 1}–{Math.min((currentPage + 1) * PAGE_SIZE, filtered.length)} of {filtered.length.toLocaleString()}</span>
+        <div><button className="button secondary small" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</button><button className="button secondary small" disabled={currentPage >= pages - 1} onClick={() => setPage(currentPage + 1)}>Next</button></div></div>}
+    </section>
+
+    {organiser && <div className="event-columns">
+      <section className="panel">
+        <div className="panel-header"><h2>Check-in staff</h2><span className="muted small">{staff.length} on the team{invites.length ? ` · ${invites.length} invited` : ''}</span></div>
+        <p className="muted small">Staff can view this guest list and check guests in. Only you can undo check-ins, download reports or change the event.</p>
+        <form className="inline-form" onSubmit={e => { e.preventDefault(); const email = inviteEmail.trim().toLowerCase(); if (email) sendInvite(email); }}>
+          <input type="email" required maxLength={320} aria-label="Email address to invite" value={inviteEmail} disabled={busy || archived} onChange={e => setInviteEmail(e.target.value)} placeholder="name@company.com"/>
+          <button className="button primary" disabled={busy || archived || !inviteEmail.trim()}><UserPlus size={16}/>Invite</button>
+        </form>
         {teamNotice && <div className="alert success" role="status">{teamNotice}</div>}
-        {invites.length > 0 && <><h3 className="team-heading">Waiting to accept</h3><ul className="team-list">{invites.map(i => <li key={i.id}><span className="team-email">{i.email}</span><span className="team-actions"><button type="button" className="text-button" disabled={busy || !!event.archived_at} onClick={() => sendInvite(i.email)}><Send size={14}/>Resend</button><button type="button" className="text-button" onClick={() => void copyLink(i.email)}><Copy size={14}/>Copy link</button><a className="text-button" href={mailto(i.email)}><Mail size={14}/>Write email</a><button type="button" className="text-button danger" disabled={busy} onClick={() => void changeTeam(() => revokeInvite(i.id), `Invitation for ${i.email} revoked.`)}><X size={14}/>Revoke</button></span></li>)}</ul></>}
-        <h3 className="team-heading">On the team</h3>
-        {staff.length ? <ul className="team-list">{staff.map(s => <li key={s.id}><span className="team-email">{s.email}</span><span className="team-actions"><button type="button" className="text-button danger" disabled={busy || !!event.archived_at} onClick={() => { if (window.confirm(`Remove ${s.email} from this event? They will lose access immediately.`)) void changeTeam(() => removeStaff(event.id, s.id), `${s.email} removed from this event.`); }}><UserMinus size={14}/>Remove</button></span></li>)}</ul> : <p className="muted">No one has joined yet. You can always check guests in yourself.</p>}
-      </>}
-    </details></>}
-    {scanner && <Suspense fallback={<div className="alert">Opening scanner…</div>}><Scanner event={event} demo={demo} onClose={() => setScanner(false)} onSaved={() => void refresh()}/></Suspense>}
-    {selected && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="attendance-title"><div className="modal-heading"><h2 id="attendance-title">{undo ? 'Undo check-in?' : 'Manual check-in'}</h2><button className="icon-button" disabled={busy} aria-label="Close confirmation" onClick={() => setSelected(null)}><X/></button></div><p><strong>{selected.name}</strong> · <span className="mono">{selected.ticket_code}</span></p>{undo ? <p className="muted">This clears the current check-in and records who undid it. If attendance has changed, the undo will be rejected.</p> : <><p className="muted">Confirm admission using the same duplicate-safe check-in process.</p>{organiser && <label>Observed admission time <span className="muted">(optional, for paper reconciliation)</span><input type="datetime-local" value={admissionTime} disabled={busy || !!pending.current} onChange={e => setAdmissionTime(e.target.value)}/><small>Interpreted in {event.timezone}. Leave blank to check in now.</small></label>}</>}{error && <div className="alert error" role="alert">{error}</div>}<button className="button primary full" disabled={busy} onClick={() => void changeAttendance()}>{busy ? 'Confirming…' : pending.current ? 'Retry same request' : undo ? 'Confirm undo' : 'Confirm check-in'}</button></section></div>}
+        {teamError && <div className="alert error" role="alert">{teamError}</div>}
+        {invites.length > 0 && <><h3 className="list-heading">Invited</h3><ul className="member-list">{invites.map(i => <li key={i.id}>
+          <span className="avatar small" aria-hidden="true">{i.email.charAt(0).toUpperCase()}</span><span className="member-email">{i.email}<small>Waiting to accept</small></span>
+          <span className="member-actions">
+            <button type="button" className="icon-button" title="Resend email" aria-label={`Resend invitation to ${i.email}`} disabled={busy || archived} onClick={() => sendInvite(i.email)}><Send size={15}/></button>
+            <button type="button" className="icon-button" title="Copy invitation link" aria-label={`Copy invitation link for ${i.email}`} onClick={() => void copyLink(i.email)}><Copy size={15}/></button>
+            <a className="icon-button" title="Write an email" aria-label={`Write an email to ${i.email}`} href={mailto(i.email)}><Mail size={15}/></a>
+            <button type="button" className="icon-button danger" title="Revoke invitation" aria-label={`Revoke invitation for ${i.email}`} disabled={busy} onClick={() => void changeTeam(() => revokeInvite(i.id), `Invitation for ${i.email} revoked.`)}><X size={15}/></button>
+          </span></li>)}</ul></>}
+        <h3 className="list-heading">Team</h3>
+        {staff.length ? <ul className="member-list">{staff.map(s => <li key={s.id}>
+          <span className="avatar small" aria-hidden="true">{s.email.charAt(0).toUpperCase()}</span><span className="member-email">{s.email}<small>Check-in staff</small></span>
+          <span className="member-actions"><button type="button" className="icon-button danger" title="Remove from event" aria-label={`Remove ${s.email}`} disabled={busy || archived} onClick={() => void removeMember(s)}><UserMinus size={15}/></button></span>
+        </li>)}</ul> : <p className="muted small">No staff yet. You can check guests in yourself.</p>}
+        {archived && <p className="muted small">Unarchive the event to change its staff.</p>}
+      </section>
+
+      <section className="panel">
+        <div className="panel-header"><h2>Reports & tickets</h2></div>
+        <ul className="action-list">
+          <li><span className="action-icon"><FileDown size={18}/></span><div><strong>Attendance report</strong><p>CSV of every guest with check-in status and time.</p></div><button className="button secondary small" disabled={!attendees.length} onClick={() => downloadCsv(event, attendees)}><Download size={15}/>CSV</button></li>
+          <li><span className="action-icon"><Printer size={18}/></span><div><strong>Paper backup list</strong><p>Alphabetical list to keep at the door in case the connection drops.</p></div><button className="button secondary small" disabled={!attendees.length} onClick={() => { try { printList(event, attendees); } catch (e) { setError(message(e)); } }}><Printer size={15}/>Print</button></li>
+          <li><span className="action-icon"><QrCode size={18}/></span><div><strong>QR tickets</strong><p>One PNG per guest, made in your browser, plus a file list for Power Automate.</p></div><button className="button secondary small" disabled={ticketProgress !== null || !attendees.length} onClick={() => void exportTickets()}>{ticketProgress ?? <><Download size={15}/>ZIP</>}</button></li>
+        </ul>
+        <p className="muted small">If you lose connection at the door, note admissions on the paper list. Afterwards, use Check in with the observed time to record them.</p>
+      </section>
+    </div>}
+
+    {creator && <section className="panel danger-zone">
+      <div className="panel-header"><h2>Event settings</h2></div>
+      <ul className="action-list">
+        <li><span className="action-icon">{archived ? <ArchiveRestore size={18}/> : <Archive size={18}/>}</span><div><strong>{archived ? 'Unarchive event' : 'Archive event'}</strong><p>{archived ? 'Enable check-ins and staff changes again.' : 'Make the event read-only once it’s over. You can undo this.'}</p></div><button className="button secondary small" disabled={busy} onClick={() => void setArchived(!archived)}>{archived ? 'Unarchive' : 'Archive'}</button></li>
+        <li><span className="action-icon danger"><Trash2 size={18}/></span><div><strong>Delete event</strong><p>Permanently delete the guest list, staff and check-in history.</p></div><button className="button danger small" disabled={busy} onClick={() => setDeleting(true)}>Delete</button></li>
+      </ul>
+    </section>}
+
+    {scanner && <Suspense fallback={<div className="page-loading"><span className="spinner"/>Opening scanner…</div>}><Scanner event={event} onClose={() => setScanner(false)} onSaved={() => void refresh()}/></Suspense>}
+    {selected && <Modal title={undo ? 'Undo check-in?' : 'Check in guest'} busy={busy} onClose={() => setSelected(null)}>
+      <div className="guest-summary"><strong>{selected.name}</strong><span className="mono">{selected.ticket_code}</span></div>
+      {undo ? <p className="muted">This marks the guest as not arrived. The change is logged, and it’s rejected if someone else has changed this guest in the meantime.</p>
+        : organiser && <label className="field"><span>Admission time <span className="muted">(optional)</span></span><input type="datetime-local" value={admissionTime} disabled={busy || !!pending.current} onChange={e => setAdmissionTime(e.target.value)}/><small>To record an admission from the paper list. Uses the event’s timezone ({event.timezone}). Leave empty for now.</small></label>}
+      {modalError && <div className="alert error" role="alert">{modalError}</div>}
+      <div className="modal-actions"><button className="button secondary" disabled={busy} onClick={() => setSelected(null)}>Cancel</button>
+        <button data-autofocus className={`button ${undo ? 'danger-solid' : 'primary'}`} disabled={busy} onClick={() => void changeAttendance()}>{busy ? 'Saving…' : pending.current ? 'Try again' : undo ? 'Undo check-in' : 'Check in'}</button></div>
+    </Modal>}
+    {deleting && <DeleteEvent event={event} onClose={() => setDeleting(false)} onDeleted={() => navigate('/', { replace: true })}/>}
   </>;
+}
+
+/** Deleting is irreversible, so the organiser types the event's name to confirm. */
+function DeleteEvent({ event, onClose, onDeleted }: { event: EventRecord; onClose: () => void; onDeleted: () => void }) {
+  const [typed, setTyped] = useState(''); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
+  const remove = async (e: React.FormEvent) => {
+    e.preventDefault(); if (typed.trim() !== event.name.trim()) return;
+    setBusy(true); setError('');
+    try { const { error } = await client().rpc('delete_event', { p_event_id: event.id }); if (error) throw error; onDeleted(); }
+    catch (e) { setError(message(e)); setBusy(false); }
+  };
+  return <Modal title="Delete event?" busy={busy} onClose={onClose}>
+    <form onSubmit={remove} className="form-stack">
+      <p>This permanently deletes <strong>{event.name}</strong>, its {Number(event.attendee_count).toLocaleString()} guests, staff access and all check-in history. It can’t be undone.</p>
+      <label className="field"><span>Type the event name to confirm</span><input value={typed} onChange={e => setTyped(e.target.value)} placeholder={event.name} autoComplete="off" disabled={busy}/></label>
+      {error && <div className="alert error" role="alert">{error}</div>}
+      <div className="modal-actions"><button type="button" className="button secondary" disabled={busy} onClick={onClose}>Cancel</button><button className="button danger-solid" disabled={busy || typed.trim() !== event.name.trim()}>{busy ? 'Deleting…' : 'Delete event'}</button></div>
+    </form>
+  </Modal>;
 }

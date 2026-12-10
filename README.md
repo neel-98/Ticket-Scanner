@@ -1,6 +1,18 @@
 # Entrydesk — event ticket scanner
 
-A phone-first event check-in application built from `plan..txt`. React + TypeScript + Vite on Cloudflare Pages; Supabase Auth + PostgreSQL enforce all attendance changes.
+Phone-first event check-in. Organisers import a guest list, invite door staff by email, and scan QR tickets from any phone; every check-in is confirmed by the database so a ticket can only be used once.
+
+Built with React, TypeScript and Vite, hosted on Cloudflare Pages. Supabase Auth and PostgreSQL enforce every permission and attendance change.
+
+## Features
+
+- **Accounts:** self-service sign-up with email confirmation, password reset, and an account Settings page.
+- **Events:** each account creates and manages its own events; events are private to their organiser and invited staff.
+- **Guest import:** CSV or Excel, column mapping, validation before anything is saved.
+- **Check-in:** camera QR scanning, typed codes and USB barcode scanners, and manual check-in from the guest list. Duplicate and unknown tickets are reported clearly.
+- **Staff:** invite by email, resend, revoke or remove; staff can check in but cannot change the event.
+- **Reports:** attendance CSV, printable paper backup list, and QR ticket PNGs for Power Automate.
+- **Light and dark themes:** Light, Dark or System (follows the device). The choice is remembered per browser and applied before the page renders.
 
 ## Run locally
 
@@ -11,7 +23,7 @@ npm ci
 npm run dev
 ```
 
-Open the URL printed by Vite (normally http://localhost:5173). With no Supabase variables, select **Explore the app preview**. This displays sample events and lets you walk through imports, search guests, open the scanner layout and export sample data. Preview mode never saves events or admissions. Sample totals are illustrative; its guest table contains eight sample records.
+Open the URL printed by Vite (normally http://localhost:5173). The app needs a Supabase project to run: until `.env.local` is set up (below), it shows a setup notice instead of the sign-in page.
 
 ## Connect Supabase
 
@@ -63,29 +75,29 @@ Upgrading an existing installation keeps everything working: existing events sta
 
 ## Check-in and manual attendance
 
-1. Select the right event and choose **Start scanner**.
-2. Allow camera access. Rear camera is preferred; select another camera if available.
-3. Scan the QR or enter its exact text manually. Camera scanning requires HTTPS (localhost is also allowed).
+1. Open the event and choose **Scan tickets**. The camera starts straight away.
+2. Allow camera access. The back camera is preferred; choose another camera if more than one is available.
+3. Scan the QR, or type its exact text in the ticket code box. A USB barcode scanner works too: it types the code and presses Enter, and Enter again moves to the next ticket. Camera scanning requires HTTPS (localhost is also allowed).
 4. Wait for database confirmation. Results distinguish success, an original duplicate timestamp, and an invalid event ticket.
 5. Press **Scan next** before processing the next ticket. Processing is locked during requests and results.
 
-On network failure, **Retry same request** confirms the original saved outcome if the response was lost. No offline writes are queued. Closing a scanner stops camera tracks. Permission failures and missing cameras show manual-entry guidance.
+On network failure, **Try again** confirms the original saved outcome if the response was lost. No offline writes are queued. Closing a scanner stops camera tracks. Blocked permissions, missing cameras and cameras in use by another app each get a specific message.
 
-Guest-list **Check in** uses the same transactional operation. The event's organiser can enter a past observed admission time in the **event timezone**, preserving both admission and audit-entry time. Daylight-saving gaps/ambiguous wall times are rejected. Existing admissions are never overwritten. Organiser-only undo is confirmed, version-checked, retry-safe and audited. Archived events are read-only.
+Guest-list **Check in** uses the same transactional operation. The event's organiser can enter a past observed admission time in the **event timezone**, preserving both admission and audit-entry time. Daylight-saving gaps/ambiguous wall times are rejected. Existing admissions are never overwritten. Organiser-only **Undo** is confirmed, version-checked, retry-safe and audited. Archived events are read-only.
 
 ## Archive, unarchive, or delete an event
 
-The event creator can manage their event from its detail page:
+The event creator manages these under **Event settings** at the bottom of the event page:
 
-- **Archive event** makes it read-only and keeps its guests and check-in history.
-- Open it from the dashboard’s **Archived** tab and choose **Unarchive event** to enable check-ins and staff assignment changes again.
-- **Delete event** asks for confirmation before permanently removing the event, guests, staff assignments, check-in history, and associated request-cache data. Both active and archived events can be deleted. Deletion cannot be undone.
+- **Archive** makes it read-only and keeps its guests and check-in history.
+- Open it from the dashboard’s **Archived** tab and choose **Unarchive** to enable check-ins and staff assignment changes again.
+- **Delete** asks you to type the event name before permanently removing the event, guests, staff assignments, check-in history, and associated request-cache data. Both active and archived events can be deleted. Deletion cannot be undone.
 
 These controls belong to the event's creator only. Ownership is checked by the database as well as the interface.
 
 ## Download QR tickets for Microsoft 365 email
 
-On the event page, the event's organiser can select **Download QR tickets (ZIP)**. This exports all imported guests, regardless of the current guest-list filter, with one 512px PNG per ticket. Each QR encodes the exact stored ticket code and is generated in the browser, without an external QR service. The ZIP contains no attendee names or email addresses.
+On the event page, under **Reports & tickets**, the event's organiser can download **QR tickets** as a ZIP. This exports all imported guests, regardless of the current guest-list filter, with one 512px PNG per ticket. Each QR encodes the exact stored ticket code and is generated in the browser, without an external QR service. The ZIP contains no attendee names or email addresses.
 
 1. Extract the ZIP and upload its event-named folder to the root of your work OneDrive. Folder names use a filename-safe version of the event name plus `-qr-tickets`, for example **Community-Gala-2026-qr-tickets**. The ZIP filename, manifest paths, and included instructions use the same folder name.
 2. Use the included `ticket-files.csv` to add a **QRFilePath** column to your original recipient workbook, matching **Conditional Ticket**. Import codes as Text to preserve leading zeros. Normal filenames match the code; unsupported filename characters and collisions are handled using the manifest paths.
@@ -153,12 +165,12 @@ Before each event: restore a paused Free Supabase project if applicable, verify 
 ## Project map
 
 ```
-src/app/             Sign-in/sign-up, layout and workspace context
-src/features/        Dashboard, import wizard, event details, invitations and scanner
-src/lib/             Supabase calls, parsers, exports and timezone logic
+src/app/             App shell, sign-in/sign-up screens and session context
+src/components/      Shared UI: dialogs, confirmations, theme switch, error boundary
+src/features/        Events, new-event wizard, event page, scanner, invitations and settings
+src/lib/             Supabase calls, parsers, exports, timezone and theme logic
 supabase/functions/  send-invite Edge Function (emails staff invitations)
 src/types.ts         Shared application types
 supabase/migrations/ Tables, RLS policies and protected transactional RPCs
 ```
 
-Original planning document: `plan..txt`.
