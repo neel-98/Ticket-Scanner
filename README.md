@@ -21,17 +21,18 @@ For how accounts, invitations and permissions work day to day, see [ACCOUNT_SETU
 2. Run the SQL files in `supabase/migrations/` in filename order in the project's SQL Editor. They create tables, RLS policies, grants and transactional functions. For an existing installation, apply only migrations that have not been run yet: `202610200001_event_management.sql` (creator-only event management) and `202612100001_self_service.sql` (self-service sign-up, per-event permissions and email invitations).
 3. In Authentication → Sign In / Providers, **enable “Allow new users to sign up”** for the Email provider. People create their own accounts from the app's sign-in screen.
 4. In the same place, **keep “Confirm email” switched on**. Invitations are matched to the address a person has confirmed, so this is what stops someone signing up with another person's email to take their invitation. With it off, the database treats every new address as confirmed.
-5. Supabase's built-in email service is rate-limited and intended for testing. Before real use, configure your own SMTP provider under Authentication → Emails so confirmation emails arrive reliably.
-6. Get the project URL and **publishable key** from the project Connect/API settings.
-7. Create `.env.local` using `.env.example` as a template:
+5. Supabase's built-in email service is rate-limited and intended for testing. Before real use, configure your own SMTP provider under Authentication → Emails so confirmation, invitation and password-reset emails arrive reliably.
+6. Deploy the invitation email function with the [Supabase CLI](https://supabase.com/docs/guides/cli): `supabase functions deploy send-invite --project-ref YOUR_PROJECT_REF`. It needs no extra secrets. Without it, invitations are still saved and the organiser shares the link by hand.
+7. Get the project URL and **publishable key** from the project Connect/API settings.
+8. Create `.env.local` using `.env.example` as a template:
 
 ```dotenv
 VITE_SUPABASE_URL=https://YOUR_PROJECT.supabase.co
 VITE_SUPABASE_PUBLISHABLE_KEY=YOUR_PUBLISHABLE_KEY
 ```
 
-8. Restart Vite, choose **Create an account** on the sign-in screen, confirm your email and sign in. Create an event, import a file, then use **Check-in staff** on the event page to invite helpers by email.
-9. In Supabase Auth URL Configuration, set the Site URL to your production site and add `https://YOUR_SITE/invites` to the redirect URLs (plus `http://localhost:5173/invites` for local development). The confirmation email sends new users to that page.
+9. Restart Vite, choose **Create an account** on the sign-in screen, confirm your email and sign in. Create an event, import a file, then use **Check-in staff** on the event page to invite helpers by email.
+10. In Supabase Auth URL Configuration, set the Site URL to your production site and add `https://YOUR_SITE/invites` to the redirect URLs (plus `http://localhost:5173/invites` for local development). Confirmation and invitation emails send people to that page; password-reset emails use the Site URL.
 
 The publishable key is public frontend configuration. Never use a secret/service-role key in a `VITE_` variable. Browser clients have SELECT access filtered by RLS and can change attendance only through permission-checked RPCs. Invitations have no direct table access at all.
 
@@ -39,8 +40,9 @@ The publishable key is public frontend configuration. Never use a secret/service
 
 - **Anyone can sign up** and create events. The person who creates an event is its organiser: they import guests, undo check-ins, reconcile paper admissions, export, manage staff, and archive or delete it.
 - **Events are private.** An account sees only the events it created and the events it has accepted an invitation to.
-- **Invite check-in staff by email** from the event page's **Check-in staff** panel. The app does not send email itself: use **Copy link** or **Email** (which opens your own mail app with a ready-written message) to tell the person.
-- **The invited person** opens the link. If they already have an account they sign in; otherwise the sign-up form opens with their address filled in. Either way the invitation is waiting under **Invitations**, where they accept or decline. An invitation only appears for the exact address that was invited.
+- **Invite check-in staff by email** from the event page's **Check-in staff** panel. The `send-invite` Edge Function saves the invitation and emails the person through Supabase Auth. **Resend** sends it again; **Copy link** and **Write email** are there if the email cannot be sent (for example, a rate limit) or you prefer to tell them yourself.
+- **The invited person** opens the emailed link, which signs them in. Someone new gets an account created for that address and chooses a password first; someone with an account goes straight in. The invitation is waiting under **Invitations**, where they accept or decline. An invitation only appears for the exact address that was invited.
+- **Forgot your password?** on the sign-in screen emails a link to choose a new one.
 - **Check-in staff** can see that event's guest list and check guests in by scan or manually. They cannot undo, export, download tickets, invite others or change the event. The same account can be staff on one event and organiser of another.
 - The organiser can **revoke** an open invitation or **remove** a staff member at any time; access ends immediately. Staff changes are disabled while an event is archived.
 
@@ -154,6 +156,7 @@ Before each event: restore a paused Free Supabase project if applicable, verify 
 src/app/             Sign-in/sign-up, layout and workspace context
 src/features/        Dashboard, import wizard, event details, invitations and scanner
 src/lib/             Supabase calls, parsers, exports and timezone logic
+supabase/functions/  send-invite Edge Function (emails staff invitations)
 src/types.ts         Shared application types
 supabase/migrations/ Tables, RLS policies and protected transactional RPCs
 ```

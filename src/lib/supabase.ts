@@ -1,8 +1,15 @@
-import { createClient } from '@supabase/supabase-js';
+import { createClient, FunctionsHttpError } from '@supabase/supabase-js';
 import type { Attendee, CheckInResult, EventRecord, ImportAttendee, Invite, TeamMember } from '../types';
 
 const url = import.meta.env.VITE_SUPABASE_URL;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+// Email links (invitation, password reset) return with their outcome in the URL fragment.
+// Read it before the client consumes and clears it.
+const linkParams = new URLSearchParams(typeof window === 'undefined' ? '' : window.location.hash.slice(1));
+/** 'invite' or 'recovery' when the page was opened from such an email: the user must choose a password. */
+export const authLinkType = linkParams.get('type');
+/** Set when an email link was rejected, for example because it expired or was already used. */
+export const authLinkError = linkParams.get('error_description');
 export const supabase = url && key ? createClient(url, key) : null;
 export function client() {
   if (!supabase) throw new Error('Connect a Supabase project to use Entrydesk.');
@@ -55,7 +62,27 @@ export const listMyInvites = async () => (await rpc<Invite[] | null>('list_my_in
 export const acceptInvite = (inviteId: string) => rpc<string>('accept_event_invite', { p_invite_id: inviteId });
 export const declineInvite = (inviteId: string) => rpc<null>('decline_event_invite', { p_invite_id: inviteId });
 export const listEventTeam = async (eventId: string) => (await rpc<TeamMember[] | null>('list_event_team', { p_event_id: eventId })) ?? [];
-export const inviteStaff = (eventId: string, email: string) => rpc<string>('invite_event_staff', { p_event_id: eventId, p_email: email });
+/**
+ * Saves an invitation and emails the invited person through the `send-invite` Edge Function.
+ * Sending again for the same address reuses the invitation and resends the email.
+ * If the function is not deployed, the invitation is still saved and `emailed` is false,
+ * so the organiser can share the link themselves.
+ */
+export async function inviteStaff(eventId: string, email: string): Promise<{ emailed: boolean; reason?: string }> {
+  const { data, error } = await client().functions.invoke('send-invite', {
+    body: { event_id: eventId, email, redirect_to: `${window.location.origin}/invites` },
+  });
+  if (!error) return { emailed: !!data?.email_sent, reason: data?.email_error };
+  if (error instanceof FunctionsHttpError) {
+    const response = error.context as Response;
+    if (response.status !== 404) {
+      const body = await response.json().catch(() => null) as { error?: string } | null;
+      throw new Error(body?.error ?? 'Unable to send the invitation.');
+    }
+  }
+  await rpc<string>('invite_event_staff', { p_event_id: eventId, p_email: email });
+  return { emailed: false, reason: 'Email sending is not set up.' };
+}
 export const revokeInvite = (inviteId: string) => rpc<null>('revoke_event_invite', { p_invite_id: inviteId });
 export const removeStaff = (eventId: string, userId: string) => rpc<null>('remove_event_staff', { p_event_id: eventId, p_user_id: userId });
 /** The page an invited person should open. Signed-out visitors get the sign-up form with their address filled in. */

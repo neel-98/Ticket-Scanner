@@ -70,18 +70,23 @@ export function EventPage() {
     }
     catch (e) { setError(message(e)); } finally { setBusy(false); }
   };
-  const changeTeam = async (action: () => Promise<unknown>, done: string) => {
+  const changeTeam = async (action: () => Promise<unknown>, done: string | (() => string)) => {
     if (!event || busy) return;
     setBusy(true); setError(''); setTeamNotice('');
-    try { await action(); setTeamNotice(done); setTeam(await listEventTeam(event.id)); }
+    try { await action(); setTeamNotice(typeof done === 'string' ? done : done()); setTeam(await listEventTeam(event.id)); }
     catch (e) { setError(message(e)); } finally { setBusy(false); }
+  };
+  const sendInvite = (email: string) => {
+    if (!event) return;
+    let outcome: Awaited<ReturnType<typeof inviteStaff>> | undefined;
+    void changeTeam(async () => { outcome = await inviteStaff(event.id, email); setInviteEmail(''); },
+      () => outcome?.emailed ? `Invitation emailed to ${email}. It’s waiting for them when they sign in.`
+        : `Invitation saved for ${email}, but the email was not sent${outcome?.reason ? ` (${outcome.reason})` : ''}. Share the link below with them instead.`);
   };
   const invite = (e: React.FormEvent) => {
     e.preventDefault();
     const email = inviteEmail.trim().toLowerCase();
-    if (!event || !email) return;
-    void changeTeam(async () => { await inviteStaff(event.id, email); setInviteEmail(''); },
-      `Invitation saved for ${email}. Entrydesk doesn’t send email itself, so share the link below with them.`);
+    if (email) sendInvite(email);
   };
   const copyLink = async (email: string) => {
     try { await navigator.clipboard.writeText(inviteLink(email)); setTeamNotice(`Invitation link for ${email} copied.`); }
@@ -109,12 +114,12 @@ export function EventPage() {
     {organiser && <div className="event-actions"><button className="button secondary" onClick={() => downloadCsv(event, attendees)}><Download size={16}/> Export attendance</button><button className="button secondary" onClick={() => { try { printList(event, attendees); } catch (e) { setError(message(e)); } }}><Printer size={16}/> Print backup list</button>{creator && <><button className="button secondary" disabled={demo || busy} onClick={() => void manageEvent(event.archived_at ? 'unarchive' : 'archive')}>{event.archived_at ? <ArchiveRestore size={16}/> : <Archive size={16}/>} {event.archived_at ? 'Unarchive event' : 'Archive event'}</button><button className="button danger" disabled={demo || busy} onClick={() => void manageEvent('delete')}><Trash2 size={16}/> Delete event</button></>}</div>}
     <section className="panel attendee-panel"><div className="section-heading"><h2>Guest list <span className="count-pill">{attendees.length}</span></h2><button className="icon-button" aria-label="Refresh attendance" onClick={() => void refresh()}><RefreshCw size={18}/></button></div><div className="toolbar"><div className="tabs">{[['all', 'All guests'], ['arrived', 'Checked in'], ['waiting', 'Not arrived']].map(([value, label]) => <button className={filter === value ? 'selected' : ''} key={value} onClick={() => { setFilter(value); setPage(0); }}>{label}</button>)}</div><div className="search-field"><Search size={17}/><input aria-label="Search attendees" placeholder="Name, email or ticket code…" value={query} onChange={e => { setQuery(e.target.value); setPage(0); }}/></div></div><div className="table-scroll"><table><thead><tr><th>Guest</th><th>Ticket code</th><th>Status</th><th>Check-in time</th><th>Action</th></tr></thead><tbody>{rows.map(a => <tr key={a.id}><td><strong>{a.name}</strong><small className="table-email">{a.email || 'No email'}</small></td><td className="mono">{a.ticket_code}</td><td><span className={`status-pill ${a.checked_in_at ? 'arrived' : ''}`}>{a.checked_in_at ? 'Checked in' : 'Not arrived'}</span></td><td>{formatTime(a.checked_in_at, event.timezone)}{a.checkin_method && <small className="table-email">{a.checkin_method === 'qr' ? 'QR scan' : 'Manual admission'}</small>}</td><td>{a.checked_in_at ? organiser && <button className="text-button" disabled={demo || !!event.archived_at} onClick={() => openAttendance(a, true)}><Undo2 size={14}/>Undo</button> : <button className="text-button" disabled={demo || !!event.archived_at} onClick={() => openAttendance(a, false)}>Check in</button>}</td></tr>)}</tbody></table>{!rows.length && <div className="empty">No guests match this search.</div>}</div><div className="pagination"><span>{filtered.length} guests · {event.timezone}</span><button disabled={page === 0} onClick={() => setPage(n => n - 1)}>Previous</button><span>Page {page + 1}</span><button disabled={(page + 1) * 50 >= filtered.length} onClick={() => setPage(n => n + 1)}>Next</button></div></section>
     {organiser && <><div className="info-note"><Printer size={20}/><span><strong>Keep a paper backup at the entrance.</strong> Record admission times during an outage, then use manual check-in with the observed time before resuming scanning. Exports are snapshots.</span></div><details className="panel staff-panel" open={teamOpen} onToggle={e => setTeamOpen(e.currentTarget.open)}><summary>Check-in staff <span className="count-pill">{staff.length}</span>{invites.length > 0 && <span className="count-pill pending">{invites.length} invited</span>}</summary>
-      <p className="muted small">Invite people by email. They accept after signing in, or after creating an account with that address, and can then see the guest list and check guests in. Only you can undo check-ins, export, or manage this event.</p>
+      <p className="muted small">Invite people by email. They get a link, accept after signing in (new people choose a password first), and can then see the guest list and check guests in. Only you can undo check-ins, export, or manage this event.</p>
       {demo ? <p className="muted">Staff invitations become available when Supabase is connected.</p> : <>
         <form className="invite-form" onSubmit={invite}><label>Email address<input type="email" required maxLength={320} value={inviteEmail} disabled={busy || !!event.archived_at} onChange={e => setInviteEmail(e.target.value)} placeholder="colleague@example.com"/></label><button className="button primary" disabled={busy || !!event.archived_at || !inviteEmail.trim()}><Send size={16}/> Invite</button></form>
         {event.archived_at && <p className="muted small">Unarchive this event to change its staff.</p>}
         {teamNotice && <div className="alert success" role="status">{teamNotice}</div>}
-        {invites.length > 0 && <><h3 className="team-heading">Waiting to accept</h3><ul className="team-list">{invites.map(i => <li key={i.id}><span className="team-email">{i.email}</span><span className="team-actions"><button type="button" className="text-button" onClick={() => void copyLink(i.email)}><Copy size={14}/>Copy link</button><a className="text-button" href={mailto(i.email)}><Mail size={14}/>Email</a><button type="button" className="text-button danger" disabled={busy} onClick={() => void changeTeam(() => revokeInvite(i.id), `Invitation for ${i.email} revoked.`)}><X size={14}/>Revoke</button></span></li>)}</ul></>}
+        {invites.length > 0 && <><h3 className="team-heading">Waiting to accept</h3><ul className="team-list">{invites.map(i => <li key={i.id}><span className="team-email">{i.email}</span><span className="team-actions"><button type="button" className="text-button" disabled={busy || !!event.archived_at} onClick={() => sendInvite(i.email)}><Send size={14}/>Resend</button><button type="button" className="text-button" onClick={() => void copyLink(i.email)}><Copy size={14}/>Copy link</button><a className="text-button" href={mailto(i.email)}><Mail size={14}/>Write email</a><button type="button" className="text-button danger" disabled={busy} onClick={() => void changeTeam(() => revokeInvite(i.id), `Invitation for ${i.email} revoked.`)}><X size={14}/>Revoke</button></span></li>)}</ul></>}
         <h3 className="team-heading">On the team</h3>
         {staff.length ? <ul className="team-list">{staff.map(s => <li key={s.id}><span className="team-email">{s.email}</span><span className="team-actions"><button type="button" className="text-button danger" disabled={busy || !!event.archived_at} onClick={() => { if (window.confirm(`Remove ${s.email} from this event? They will lose access immediately.`)) void changeTeam(() => removeStaff(event.id, s.id), `${s.email} removed from this event.`); }}><UserMinus size={14}/>Remove</button></span></li>)}</ul> : <p className="muted">No one has joined yet. You can always check guests in yourself.</p>}
       </>}

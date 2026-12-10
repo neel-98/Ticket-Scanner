@@ -11,7 +11,9 @@ In **Authentication → Sign In / Providers → Email**:
 1. Turn **Allow new users to sign up** on.
 2. Keep **Confirm email** on. Invitations are matched to a confirmed address, so this prevents someone from signing up with another person's email to take their invitation.
 
-In **Authentication → URL Configuration**, add `https://YOUR_SITE/invites` to the redirect URLs. For reliable confirmation emails, configure your own SMTP provider under **Authentication → Emails**; the built-in service is rate-limited.
+In **Authentication → URL Configuration**, set the Site URL to your site and add `https://YOUR_SITE/invites` to the redirect URLs.
+
+Deploy the invitation email function once: `supabase functions deploy send-invite --project-ref YOUR_PROJECT_REF`. For reliable confirmation emails, configure your own SMTP provider under **Authentication → Emails**; the built-in service is rate-limited.
 
 ## Create an account
 
@@ -19,7 +21,7 @@ In **Authentication → URL Configuration**, add `https://YOUR_SITE/invites` to 
 2. Enter your email and a password of at least 8 characters.
 3. Open the confirmation link sent to that address, then sign in.
 
-Every account can create events straight away with **Create event**.
+Every account can create events straight away with **Create event**. If you forget your password, choose **Forgot your password?** on the sign-in screen.
 
 ## Who can do what
 
@@ -38,14 +40,14 @@ Permissions are per event. The same account can be the organiser of its own even
 
 1. Open your event and find **Check-in staff** below the guest list.
 2. Enter the person's email address and choose **Invite**.
-3. Let them know. The app does not send email itself, so use **Copy link** to paste the invitation link into any message, or **Email** to open your mail app with a ready-written note.
+3. The app emails them a link. If it reports that the email was not sent, use **Resend** later, **Copy link** to paste the invitation link into any message, or **Write email** to open your mail app with a ready-written note.
 
-The person then:
+The person opens the emailed link, which signs them in:
 
-- **Already has an account:** signs in and opens **Invitations** (the dashboard also shows a prompt).
-- **Has no account yet:** opens the link, which shows the sign-up form with their address filled in, confirms their email, and signs in. The invitation is waiting under **Invitations**.
+- **Has no account yet:** an account is created for that address and they choose a password.
+- **Already has an account:** they go straight in. They can also just sign in as usual; the dashboard shows a prompt.
 
-They choose **Accept** and the event appears in their list. An invitation only shows for the exact address you invited; if they sign up with a different one, invite that address instead.
+Under **Invitations** they choose **Accept** and the event appears in their list. An invitation only shows for the exact address you invited; if they use a different one, invite that address instead.
 
 Use **Revoke** to cancel an invitation that has not been accepted, or **Remove** to take someone off the team. Both take effect immediately. Staff cannot be changed while the event is archived.
 
