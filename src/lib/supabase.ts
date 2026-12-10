@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import type { Attendee, CheckInResult, EventRecord, ImportAttendee } from '../types';
+import type { Attendee, CheckInResult, EventRecord, ImportAttendee, Invite, TeamMember } from '../types';
 
 const url = import.meta.env.VITE_SUPABASE_URL;
 const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY;
@@ -43,4 +43,22 @@ export async function checkIn(eventId: string, code: string, requestId: string, 
   });
   if (error) throw error;
   return data;
+}
+async function rpc<T>(name: string, args?: Record<string, unknown>): Promise<T> {
+  const { data, error } = await client().rpc(name, args);
+  if (error) throw error;
+  return data as T;
+}
+/** Open invitations addressed to the signed-in user's confirmed email. */
+export const listMyInvites = async () => (await rpc<Invite[] | null>('list_my_invites')) ?? [];
+/** Accepts an invitation and returns the event's ID. */
+export const acceptInvite = (inviteId: string) => rpc<string>('accept_event_invite', { p_invite_id: inviteId });
+export const declineInvite = (inviteId: string) => rpc<null>('decline_event_invite', { p_invite_id: inviteId });
+export const listEventTeam = async (eventId: string) => (await rpc<TeamMember[] | null>('list_event_team', { p_event_id: eventId })) ?? [];
+export const inviteStaff = (eventId: string, email: string) => rpc<string>('invite_event_staff', { p_event_id: eventId, p_email: email });
+export const revokeInvite = (inviteId: string) => rpc<null>('revoke_event_invite', { p_invite_id: inviteId });
+export const removeStaff = (eventId: string, userId: string) => rpc<null>('remove_event_staff', { p_event_id: eventId, p_user_id: userId });
+/** The page an invited person should open. Signed-out visitors get the sign-up form with their address filled in. */
+export function inviteLink(email: string): string {
+  return `${window.location.origin}/invites?email=${encodeURIComponent(email)}`;
 }

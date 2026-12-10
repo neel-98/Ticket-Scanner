@@ -1,12 +1,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router';
-import { Archive, ArchiveRestore, ArrowLeft, Check, Download, MapPin, Printer, RefreshCw, ScanLine, Search, Trash2, Undo2, Users, X } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowLeft, Check, Copy, Download, Mail, MapPin, Printer, RefreshCw, ScanLine, Search, Send, Trash2, Undo2, UserMinus, Users, X } from 'lucide-react';
 import { useApp } from '../app/context';
-import { client, checkIn, getAttendees, listEvents, message } from '../lib/supabase';
+import { client, checkIn, getAttendees, inviteLink, inviteStaff, listEventTeam, listEvents, message, removeStaff, revokeInvite } from '../lib/supabase';
 import { downloadCsv, formatTime, printList } from '../lib/exports';
 import { admissionToIso } from '../lib/timezone';
 import { demoAttendees, demoEvents } from '../lib/demo';
-import type { Attendee, EventRecord, Profile } from '../types';
+import type { Attendee, EventRecord, TeamMember } from '../types';
 const Scanner = lazy(() => import('./Scanner').then(module => ({ default: module.Scanner })));
 
 export function EventPage() {
@@ -16,7 +16,7 @@ export function EventPage() {
   const [query, setQuery] = useState(''); const [filter, setFilter] = useState('all'); const [page, setPage] = useState(0);
   const [scanner, setScanner] = useState(false); const [selected, setSelected] = useState<Attendee | null>(null);
   const [undo, setUndo] = useState(false); const [admissionTime, setAdmissionTime] = useState(''); const [busy, setBusy] = useState(false);
-  const [staff, setStaff] = useState<Profile[]>([]); const [assigned, setAssigned] = useState<string[]>([]);
+  const [team, setTeam] = useState<TeamMember[]>([]); const [inviteEmail, setInviteEmail] = useState(''); const [teamNotice, setTeamNotice] = useState(''); const [teamOpen, setTeamOpen] = useState(true);
   const [ticketProgress, setTicketProgress] = useState<string | null>(null);
   const pending = useRef<{ id: string; attendee: string; undo: boolean; time: string | null; version: number } | null>(null);
   const refresh = useCallback(async () => {
@@ -26,17 +26,13 @@ export function EventPage() {
       const current = events.find(e => e.id === eventId);
       if (!current) throw new Error('Event not found or access denied.');
       setEvent(current); setAttendees(rows); setError('');
-      if (!demo && profile.role === 'organiser') {
-        const [staffResult, assignmentResult] = await Promise.all([client().from('staff_profiles').select('*').eq('role', 'checkin').eq('active', true), client().from('event_staff').select('user_id').eq('event_id', eventId)]);
-        if (staffResult.error) throw staffResult.error;
-        if (assignmentResult.error) throw assignmentResult.error;
-        setStaff(staffResult.data); setAssigned(assignmentResult.data.map(s => s.user_id));
-      }
+      setTeam(!demo && current.can_manage ? await listEventTeam(eventId) : []);
     } catch (e) { setError(message(e)); } finally { setLoading(false); }
-  }, [eventId, demo, profile.role]);
+  }, [eventId, demo]);
   useEffect(() => { setEvent(null); setLoading(true); void refresh(); }, [refresh]);
-  const organiser = profile.role === 'organiser';
-  const creator = organiser && event?.created_by === profile.user_id;
+  // Organiser powers are per event: its creator (or an administrator) manages it; invited staff only check in.
+  const organiser = !!event?.can_manage;
+  const creator = event?.created_by === profile.user_id;
   const changeAttendance = async () => {
     if (!selected || !event || demo || busy) return;
     setBusy(true); setNotice('');
@@ -74,12 +70,25 @@ export function EventPage() {
     }
     catch (e) { setError(message(e)); } finally { setBusy(false); }
   };
-  const assign = async (userId: string, value: boolean) => {
+  const changeTeam = async (action: () => Promise<unknown>, done: string) => {
     if (!event || busy) return;
-    setBusy(true);
-    try { const { error } = await client().rpc('assign_event_staff', { p_event_id: event.id, p_user_id: userId, p_assigned: value }); if (error) throw error; await refresh(); }
+    setBusy(true); setError(''); setTeamNotice('');
+    try { await action(); setTeamNotice(done); setTeam(await listEventTeam(event.id)); }
     catch (e) { setError(message(e)); } finally { setBusy(false); }
   };
+  const invite = (e: React.FormEvent) => {
+    e.preventDefault();
+    const email = inviteEmail.trim().toLowerCase();
+    if (!event || !email) return;
+    void changeTeam(async () => { await inviteStaff(event.id, email); setInviteEmail(''); },
+      `Invitation saved for ${email}. Entrydesk doesn’t send email itself, so share the link below with them.`);
+  };
+  const copyLink = async (email: string) => {
+    try { await navigator.clipboard.writeText(inviteLink(email)); setTeamNotice(`Invitation link for ${email} copied.`); }
+    catch { setTeamNotice(`Copy this link for ${email}: ${inviteLink(email)}`); }
+  };
+  const mailto = (email: string) => event ? `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(`Help with check-in at ${event.name}`)}&body=${encodeURIComponent(`Hi,\n\nI’d like you to help check guests in at ${event.name} on ${event.event_date}.\n\nOpen this link, then create an account (or sign in) with this email address to accept:\n${inviteLink(email)}\n\nThanks!`)}` : '#';
+  const staff = team.filter(t => t.kind === 'staff'); const invites = team.filter(t => t.kind === 'invite');
   const exportTickets = async () => {
     if (!event || ticketProgress !== null) return;
     setTicketProgress('Preparing tickets…'); setError(''); setNotice('');
@@ -99,7 +108,17 @@ export function EventPage() {
     {organiser && <div className="info-note"><Download size={20}/><div><button className="button secondary" disabled={ticketProgress !== null || !attendees.length} onClick={() => void exportTickets()}>{ticketProgress ?? 'Download QR tickets (ZIP)'}</button><p className="small muted" role="status">Generates PNGs for all guests locally using their exact ticket codes. Includes a OneDrive file-path CSV for Power Automate. No external QR service is used.</p></div></div>}
     {organiser && <div className="event-actions"><button className="button secondary" onClick={() => downloadCsv(event, attendees)}><Download size={16}/> Export attendance</button><button className="button secondary" onClick={() => { try { printList(event, attendees); } catch (e) { setError(message(e)); } }}><Printer size={16}/> Print backup list</button>{creator && <><button className="button secondary" disabled={demo || busy} onClick={() => void manageEvent(event.archived_at ? 'unarchive' : 'archive')}>{event.archived_at ? <ArchiveRestore size={16}/> : <Archive size={16}/>} {event.archived_at ? 'Unarchive event' : 'Archive event'}</button><button className="button danger" disabled={demo || busy} onClick={() => void manageEvent('delete')}><Trash2 size={16}/> Delete event</button></>}</div>}
     <section className="panel attendee-panel"><div className="section-heading"><h2>Guest list <span className="count-pill">{attendees.length}</span></h2><button className="icon-button" aria-label="Refresh attendance" onClick={() => void refresh()}><RefreshCw size={18}/></button></div><div className="toolbar"><div className="tabs">{[['all', 'All guests'], ['arrived', 'Checked in'], ['waiting', 'Not arrived']].map(([value, label]) => <button className={filter === value ? 'selected' : ''} key={value} onClick={() => { setFilter(value); setPage(0); }}>{label}</button>)}</div><div className="search-field"><Search size={17}/><input aria-label="Search attendees" placeholder="Name, email or ticket code…" value={query} onChange={e => { setQuery(e.target.value); setPage(0); }}/></div></div><div className="table-scroll"><table><thead><tr><th>Guest</th><th>Ticket code</th><th>Status</th><th>Check-in time</th><th>Action</th></tr></thead><tbody>{rows.map(a => <tr key={a.id}><td><strong>{a.name}</strong><small className="table-email">{a.email || 'No email'}</small></td><td className="mono">{a.ticket_code}</td><td><span className={`status-pill ${a.checked_in_at ? 'arrived' : ''}`}>{a.checked_in_at ? 'Checked in' : 'Not arrived'}</span></td><td>{formatTime(a.checked_in_at, event.timezone)}{a.checkin_method && <small className="table-email">{a.checkin_method === 'qr' ? 'QR scan' : 'Manual admission'}</small>}</td><td>{a.checked_in_at ? organiser && <button className="text-button" disabled={demo || !!event.archived_at} onClick={() => openAttendance(a, true)}><Undo2 size={14}/>Undo</button> : <button className="text-button" disabled={demo || !!event.archived_at} onClick={() => openAttendance(a, false)}>Check in</button>}</td></tr>)}</tbody></table>{!rows.length && <div className="empty">No guests match this search.</div>}</div><div className="pagination"><span>{filtered.length} guests · {event.timezone}</span><button disabled={page === 0} onClick={() => setPage(n => n - 1)}>Previous</button><span>Page {page + 1}</span><button disabled={(page + 1) * 50 >= filtered.length} onClick={() => setPage(n => n + 1)}>Next</button></div></section>
-    {organiser && <><div className="info-note"><Printer size={20}/><span><strong>Keep a paper backup at the entrance.</strong> Record admission times during an outage, then use manual check-in with the observed time before resuming scanning. Exports are snapshots.</span></div><details className="panel staff-panel"><summary>Manage check-in staff</summary><p className="muted small">Create staff accounts and profiles in Supabase first. Staff IDs are shown below; match them to accounts in your Supabase dashboard.</p>{staff.length ? staff.map(s => <label className="staff-option" key={s.user_id}><input type="checkbox" checked={assigned.includes(s.user_id)} disabled={busy || !!event.archived_at} onChange={e => void assign(s.user_id, e.target.checked)}/><span className="mono">{s.user_id}</span></label>) : <p className="muted">{demo ? 'Staff assignments become available when Supabase is connected.' : 'No active check-in staff accounts yet.'}</p>}</details></>}
+    {organiser && <><div className="info-note"><Printer size={20}/><span><strong>Keep a paper backup at the entrance.</strong> Record admission times during an outage, then use manual check-in with the observed time before resuming scanning. Exports are snapshots.</span></div><details className="panel staff-panel" open={teamOpen} onToggle={e => setTeamOpen(e.currentTarget.open)}><summary>Check-in staff <span className="count-pill">{staff.length}</span>{invites.length > 0 && <span className="count-pill pending">{invites.length} invited</span>}</summary>
+      <p className="muted small">Invite people by email. They accept after signing in, or after creating an account with that address, and can then see the guest list and check guests in. Only you can undo check-ins, export, or manage this event.</p>
+      {demo ? <p className="muted">Staff invitations become available when Supabase is connected.</p> : <>
+        <form className="invite-form" onSubmit={invite}><label>Email address<input type="email" required maxLength={320} value={inviteEmail} disabled={busy || !!event.archived_at} onChange={e => setInviteEmail(e.target.value)} placeholder="colleague@example.com"/></label><button className="button primary" disabled={busy || !!event.archived_at || !inviteEmail.trim()}><Send size={16}/> Invite</button></form>
+        {event.archived_at && <p className="muted small">Unarchive this event to change its staff.</p>}
+        {teamNotice && <div className="alert success" role="status">{teamNotice}</div>}
+        {invites.length > 0 && <><h3 className="team-heading">Waiting to accept</h3><ul className="team-list">{invites.map(i => <li key={i.id}><span className="team-email">{i.email}</span><span className="team-actions"><button type="button" className="text-button" onClick={() => void copyLink(i.email)}><Copy size={14}/>Copy link</button><a className="text-button" href={mailto(i.email)}><Mail size={14}/>Email</a><button type="button" className="text-button danger" disabled={busy} onClick={() => void changeTeam(() => revokeInvite(i.id), `Invitation for ${i.email} revoked.`)}><X size={14}/>Revoke</button></span></li>)}</ul></>}
+        <h3 className="team-heading">On the team</h3>
+        {staff.length ? <ul className="team-list">{staff.map(s => <li key={s.id}><span className="team-email">{s.email}</span><span className="team-actions"><button type="button" className="text-button danger" disabled={busy || !!event.archived_at} onClick={() => { if (window.confirm(`Remove ${s.email} from this event? They will lose access immediately.`)) void changeTeam(() => removeStaff(event.id, s.id), `${s.email} removed from this event.`); }}><UserMinus size={14}/>Remove</button></span></li>)}</ul> : <p className="muted">No one has joined yet. You can always check guests in yourself.</p>}
+      </>}
+    </details></>}
     {scanner && <Suspense fallback={<div className="alert">Opening scanner…</div>}><Scanner event={event} demo={demo} onClose={() => setScanner(false)} onSaved={() => void refresh()}/></Suspense>}
     {selected && <div className="modal-backdrop"><section className="modal" role="dialog" aria-modal="true" aria-labelledby="attendance-title"><div className="modal-heading"><h2 id="attendance-title">{undo ? 'Undo check-in?' : 'Manual check-in'}</h2><button className="icon-button" disabled={busy} aria-label="Close confirmation" onClick={() => setSelected(null)}><X/></button></div><p><strong>{selected.name}</strong> · <span className="mono">{selected.ticket_code}</span></p>{undo ? <p className="muted">This clears the current check-in and records who undid it. If attendance has changed, the undo will be rejected.</p> : <><p className="muted">Confirm admission using the same duplicate-safe check-in process.</p>{organiser && <label>Observed admission time <span className="muted">(optional, for paper reconciliation)</span><input type="datetime-local" value={admissionTime} disabled={busy || !!pending.current} onChange={e => setAdmissionTime(e.target.value)}/><small>Interpreted in {event.timezone}. Leave blank to check in now.</small></label>}</>}{error && <div className="alert error" role="alert">{error}</div>}<button className="button primary full" disabled={busy} onClick={() => void changeAttendance()}>{busy ? 'Confirming…' : pending.current ? 'Retry same request' : undo ? 'Confirm undo' : 'Confirm check-in'}</button></section></div>}
   </>;

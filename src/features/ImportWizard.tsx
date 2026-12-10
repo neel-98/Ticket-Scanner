@@ -6,7 +6,7 @@ import { importEvent, message } from '../lib/supabase';
 import { readSpreadsheet, suggestMapping, validateSheet, type Mapping, type Sheet } from '../lib/parsing';
 
 export function ImportWizard() {
-  const { profile, demo } = useApp(); const navigate = useNavigate();
+  const { demo } = useApp(); const navigate = useNavigate();
   const [step, setStep] = useState(0); const [busy, setBusy] = useState(false); const [error, setError] = useState('');
   const [details, setDetails] = useState({ name: '', event_date: '', timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, venue: '' });
   const [sheets, setSheets] = useState<Sheet[]>([]); const [sheetIndex, setSheetIndex] = useState(0);
@@ -15,7 +15,6 @@ export function ImportWizard() {
   const sheet = sheets[sheetIndex];
   const validation = useMemo(() => sheet ? validateSheet(sheet, mapping) : null, [sheet, mapping]);
   const changeDetails = (field: keyof typeof details, value: string) => { requestId.current = null; setDetails(d => ({ ...d, [field]: value })); };
-  if (profile.role !== 'organiser') return <div className="alert error">Only organisers can create events.</div>;
   const upload = async (file?: File) => {
     if (!file) return;
     setBusy(true); setError(''); requestId.current = null; setSheets([]);
