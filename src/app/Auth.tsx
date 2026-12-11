@@ -62,7 +62,7 @@ export function Auth({ error: outerError, signedIn, onSignOut }: { error: string
   return <AuthLayout>
     <h2>{heading}</h2>
     <p className="muted">{intro}</p>
-    {invitedEmail && !signedIn && <div className="alert info">You’ve been invited to help with check-in. {signup ? 'Create an account' : 'Sign in'} with <strong>{invitedEmail}</strong> to accept.</div>}
+    {invitedEmail && !signedIn && <div className="alert info"><span>You’ve been invited to help with check-in. {signup ? 'Create an account' : 'Sign in'} with <strong>{invitedEmail}</strong> to accept.</span></div>}
     {notice && <div className="alert success" role="status">{notice}</div>}
     {(error || outerError) && <div className="alert error" role="alert">{error || outerError}</div>}
     {signedIn ? <button className="button secondary full" onClick={onSignOut}>Sign out and try again</button>

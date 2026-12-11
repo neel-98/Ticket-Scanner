@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, Navigate, Route, Routes, useLocation } from 'react-router';
 import { CalendarDays, LogOut, Mail, Settings as SettingsIcon } from 'lucide-react';
 import type { Session } from '@supabase/supabase-js';
@@ -21,19 +21,21 @@ export function App() {
   // Arriving from an invitation or password-reset email: a password must be chosen before continuing.
   const [passwordPrompt, setPasswordPrompt] = useState<'invite' | 'recovery' | null>(authLinkType === 'invite' || authLinkType === 'recovery' ? authLinkType : null);
   const [inviteCount, setInviteCount] = useState(0);
+  const loadedUser = useRef<string | null>(null);
   useEffect(() => {
     if (!supabase) return;
     let active = true;
     const load = async (next: Session | null) => {
       if (!active) return;
-      setSession(next); setProfile(null); setReady(false); setError('');
+      loadedUser.current = null;
+      setSession(next); setProfile(null); setInviteCount(0); setReady(false); setError('');
       if (next) {
         // Accounts need no profile row. One exists only to disable an account.
         const { data, error } = await supabase!.from('staff_profiles').select('active').eq('user_id', next.user.id).maybeSingle();
         if (!active) return;
         if (error) setError('We couldn’t load your account. ' + message(error));
         else if (data && !data.active) setError('This account has been disabled.');
-        else setProfile({ user_id: next.user.id, email: next.user.email ?? '' });
+        else { loadedUser.current = next.user.id; setProfile({ user_id: next.user.id, email: next.user.email ?? '' }); }
       }
       if (active) setReady(true);
     };
@@ -42,7 +44,10 @@ export function App() {
       else void load(data.session);
     });
     const { data } = supabase.auth.onAuthStateChange((event, next) => {
-      if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') { if (active) setSession(next); return; }
+      // Supabase announces the session again whenever the browser tab regains focus. For the account that is
+      // already loaded, only the session changes: reloading would reset the page and lose what was typed.
+      const sameUser = (event === 'SIGNED_IN' || event === 'INITIAL_SESSION') && !!next && next.user.id === loadedUser.current;
+      if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED' || sameUser) { if (active) setSession(next); return; }
       if (event === 'PASSWORD_RECOVERY' && active) setPasswordPrompt('recovery');
       // Schedule data access outside the auth callback lock.
       setTimeout(() => { void load(next); }, 0);
@@ -50,12 +55,15 @@ export function App() {
     return () => { active = false; data.subscription.unsubscribe(); };
   }, []);
   const userId = profile?.user_id;
-  const refreshInvites = useCallback(async () => {
-    if (!userId) { setInviteCount(0); return; }
+  const counting = useRef<Promise<void> | null>(null);
+  const refreshInvites = useCallback(() => {
+    if (!userId) return Promise.resolve();
+    // Focus and visibility events arrive together: share one request between them.
     // The badge is a convenience; the Invitations page reports its own loading errors.
-    try { setInviteCount((await listMyInvites()).length); } catch { /* keep the last known count */ }
+    counting.current ??= listMyInvites().then(list => setInviteCount(list.length), () => { /* keep the last known count */ })
+      .finally(() => { counting.current = null; });
+    return counting.current;
   }, [userId]);
-  useEffect(() => { void refreshInvites(); }, [refreshInvites]);
   const signOut = useCallback(async () => {
     const result = await supabase!.auth.signOut();
     if (result.error) setError(message(result.error));
@@ -66,7 +74,7 @@ export function App() {
   if (session && profile && passwordPrompt) return <SetPassword kind={passwordPrompt} email={profile.email} onDone={() => setPasswordPrompt(null)} onSignOut={signOut}/>;
   if (!session || !profile) return <Auth signedIn={!!session} onSignOut={signOut}
     error={error || (session || !authLinkError ? '' : `That email link didn’t work: ${authLinkError}. Request a new one below.`)}/>;
-  return <AppContext.Provider value={{ profile, inviteCount, refreshInvites, signOut }}>
+  return <AppContext.Provider value={{ profile, inviteCount, setInviteCount, refreshInvites, signOut }}>
     <ConfirmProvider><Shell>
       <Routes>
         <Route path="/" element={<Dashboard/>}/>
@@ -81,11 +89,19 @@ export function App() {
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
-  const { profile, inviteCount, signOut } = useApp();
+  const { profile, inviteCount, refreshInvites, signOut } = useApp();
   const { pathname } = useLocation();
   const section = pathname.startsWith('/invites') ? 'invites' : pathname.startsWith('/settings') ? 'settings' : 'events';
   // Each page starts at the top, as on a full page load.
   useEffect(() => { window.scrollTo(0, 0); }, [pathname]);
+  // An invitation can arrive at any time, so recount on every page change and when the user comes back to the tab.
+  // The Invitations page loads the list itself and reports the count.
+  useEffect(() => { if (section !== 'invites') void refreshInvites(); }, [pathname, section, refreshInvites]);
+  useEffect(() => {
+    const recount = () => { if (document.visibilityState === 'visible') void refreshInvites(); };
+    document.addEventListener('visibilitychange', recount); window.addEventListener('focus', recount);
+    return () => { document.removeEventListener('visibilitychange', recount); window.removeEventListener('focus', recount); };
+  }, [refreshInvites]);
   const nav = [
     { key: 'events', to: '/', label: 'Events', icon: <CalendarDays size={18}/> },
     { key: 'invites', to: '/invites', label: 'Invitations', icon: <Mail size={18}/>, badge: inviteCount },

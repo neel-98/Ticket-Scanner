@@ -158,7 +158,7 @@ export function EventPage() {
       </div>
       <button className="button primary large" disabled={archived} onClick={() => setScanner(true)}><ScanLine size={19}/>Scan tickets</button>
     </header>
-    {archived && <div className="alert info">This event is archived and read-only.{creator && <> <button className="link-button" disabled={busy} onClick={() => void setArchived(false)}>Unarchive</button></>}</div>}
+    {archived && <div className="alert info"><span>This event is archived and read-only.{creator && <> <button className="link-button" disabled={busy} onClick={() => void setArchived(false)}>Unarchive</button></>}</span></div>}
     {error && <div className="alert error" role="alert">{error}<button className="alert-close" aria-label="Dismiss" onClick={() => setError('')}><X size={15}/></button></div>}
     {notice && <div className="alert success" role="status">{notice}<button className="alert-close" aria-label="Dismiss" onClick={() => setNotice('')}><X size={15}/></button></div>}
 
