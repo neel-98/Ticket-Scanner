@@ -55,23 +55,14 @@ Use **Revoke** to cancel an invitation that has not been accepted, or **Remove**
 
 Create an event named **TEST — Check-in practice** with a few sample tickets, invite a second address you control, and accept from a private browser window. Check in an unused ticket, then repeat it: the second attempt should show **Already checked in** with the original time. Confirm the second account sees only that event and has no Undo, export or staff controls.
 
-## Administrators and disabling an account (optional)
+## Disable an account (optional)
 
-The `staff_profiles` table is no longer needed for normal use. It remains for two administrative jobs, both done in the Supabase **SQL Editor** with the User UID from **Authentication → Users**.
-
-Give an account access to every event, with organiser powers over attendance (not archive or delete, which stay with each creator):
+There is no administrator role: nobody can see an event except its creator and the staff they invited. To block an account from all app data while keeping its attendance audit history, run this in the Supabase **SQL Editor** with the User UID from **Authentication → Users**:
 
 ```sql
-insert into public.staff_profiles (user_id, role, active)
-values ('USER_UID', 'organiser', true);
-```
-
-Block an account from all app data while preserving attendance audit history:
-
-```sql
-insert into public.staff_profiles (user_id, role, active)
-values ('USER_UID', 'checkin', false)
+insert into public.staff_profiles (user_id, active)
+values ('USER_UID', false)
 on conflict (user_id) do update set active = false;
 ```
 
-Installations that predate self-service sign-up keep working unchanged: existing organiser profiles are administrators, and check-in staff keep the events they were assigned.
+To re-enable it, set `active` back to `true` or delete the row.

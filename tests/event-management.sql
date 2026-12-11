@@ -24,10 +24,6 @@ insert into auth.users(id) values
   ('10000000-0000-0000-0000-000000000001'),
   ('10000000-0000-0000-0000-000000000002'),
   ('10000000-0000-0000-0000-000000000003');
-insert into public.staff_profiles(user_id, role) values
-  ('10000000-0000-0000-0000-000000000001', 'organiser'),
-  ('10000000-0000-0000-0000-000000000002', 'organiser'),
-  ('10000000-0000-0000-0000-000000000003', 'checkin');
 
 do $$
 #variable_conflict use_variable
@@ -62,14 +58,20 @@ begin
   perform pg_temp.expect_error(format('select public.remove_event_staff(%L, %L)', event_id, staff_id), 'Event unavailable or archived');
   perform pg_temp.expect_error(format('select public.invite_event_staff(%L, %L)', event_id, 'new@example.com'), 'Event unavailable or archived');
 
-  -- A legacy administrator (organiser profile) can view the event, but cannot manage its lifecycle.
+  -- Another account cannot see the event or manage its lifecycle.
   perform set_config('request.jwt.claim.sub', other_id::text, true);
   other_event_id := public.import_event('Keep this event', current_date, 'UTC', null,
     '[{"name":"Other Guest","ticket_code":"00123","email":"other@example.com"}]', gen_random_uuid());
   foreach action in array array['archive', 'unarchive', 'delete'] loop
     perform pg_temp.expect_error(format('select public.%I(%L)', action || '_event', event_id), 'only its creator');
   end loop;
+  perform pg_temp.assert_true(not exists(select 1 from public.list_events() e where e.id = event_id), 'other accounts cannot see the event');
+  perform pg_temp.assert_true(not exists(select 1 from public.attendees a where a.event_id = event_id), 'other accounts cannot see its guests');
+  perform pg_temp.expect_error(format('select public.check_in_ticket(%L, %L, %L, %L)', event_id, 'AbC', gen_random_uuid(), 'manual'), 'Event access denied');
+  perform pg_temp.expect_error(format('select public.undo_check_in(%L, 3, %L)', guest_id, gen_random_uuid()), 'Organiser access required');
+  reset role;
   perform pg_temp.assert_true((select archived_at = archived_time from public.events where id = event_id), 'denied actions preserve event');
+  set local role authenticated;
 
   perform set_config('request.jwt.claim.sub', staff_id::text, true);
   foreach action in array array['archive', 'unarchive', 'delete'] loop
@@ -78,7 +80,7 @@ begin
   perform pg_temp.assert_true((select count(*) = 1 and not bool_or(can_manage) from public.list_events()), 'staff list remains restricted to assigned events');
 
   reset role;
-  update public.staff_profiles set active = false where user_id = owner_id;
+  insert into public.staff_profiles(user_id, active) values(owner_id, false);
   perform set_config('request.jwt.claim.sub', owner_id::text, true);
   set local role authenticated;
   foreach action in array array['archive', 'unarchive', 'delete'] loop

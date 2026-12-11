@@ -28,12 +28,12 @@ export function App() {
       if (!active) return;
       setSession(next); setProfile(null); setReady(false); setError('');
       if (next) {
-        // Accounts need no profile row. One exists only for administrators and disabled accounts.
-        const { data, error } = await supabase!.from('staff_profiles').select('role, active').eq('user_id', next.user.id).maybeSingle();
+        // Accounts need no profile row. One exists only to disable an account.
+        const { data, error } = await supabase!.from('staff_profiles').select('active').eq('user_id', next.user.id).maybeSingle();
         if (!active) return;
         if (error) setError('We couldn’t load your account. ' + message(error));
-        else if (data && !data.active) setError('This account has been disabled. Contact your administrator.');
-        else setProfile({ user_id: next.user.id, email: next.user.email ?? '', admin: data?.role === 'organiser' });
+        else if (data && !data.active) setError('This account has been disabled.');
+        else setProfile({ user_id: next.user.id, email: next.user.email ?? '' });
       }
       if (active) setReady(true);
     };
@@ -104,7 +104,7 @@ function Shell({ children }: { children: React.ReactNode }) {
         <ThemeSwitch/>
         <div className="account-chip">
           <span className="avatar" aria-hidden="true">{profile.email.charAt(0).toUpperCase()}</span>
-          <div><strong title={profile.email}>{profile.email}</strong>{profile.admin && <small>Administrator</small>}</div>
+          <div><strong title={profile.email}>{profile.email}</strong></div>
           <button className="icon-button" onClick={() => void signOut()} aria-label="Sign out" title="Sign out"><LogOut size={17}/></button>
         </div>
       </div>

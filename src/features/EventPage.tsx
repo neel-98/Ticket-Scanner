@@ -37,7 +37,7 @@ export function EventPage() {
   }, [eventId]);
   useEffect(() => { setEvent(null); setLoading(true); void refresh(); }, [refresh]);
 
-  // Organiser powers are per event: its creator (or an administrator) manages it; invited staff only check in.
+  // Organiser powers are per event: only its creator manages it; invited staff only check in.
   const organiser = !!event?.can_manage;
   const creator = event?.created_by === profile.user_id;
   const archived = !!event?.archived_at;

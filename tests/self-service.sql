@@ -125,8 +125,16 @@ begin
   reset role;
   perform pg_temp.assert_true(not exists(select 1 from public.event_invites i where i.event_id = v_event), 'invitations removed with the event');
 
-  -- An administrator can still disable an account.
-  insert into public.staff_profiles(user_id, role, active) values(v_bob, 'checkin', false);
+  -- No profile setting grants access to other people's events: there is no administrator role.
+  insert into public.staff_profiles(user_id, active) values(v_alice, true);
+  perform set_config('request.jwt.claim.sub', v_alice::text, true);
+  set local role authenticated;
+  perform pg_temp.assert_true(not exists(select 1 from public.list_events() e where e.id = v_bob_event), 'a profile row grants no extra access');
+  perform pg_temp.assert_true((select count(*) = 1 from public.staff_profiles), 'accounts read only their own profile');
+  reset role;
+
+  -- An account can still be disabled.
+  insert into public.staff_profiles(user_id, active) values(v_bob, false);
   perform set_config('request.jwt.claim.sub', v_bob::text, true);
   set local role authenticated;
   perform pg_temp.assert_true((select count(*) = 0 from public.list_events()), 'disabled account sees nothing');
