@@ -37,7 +37,7 @@ export function Dashboard() {
       <Link className="button primary" to="/events/new"><Plus size={17}/>New event</Link>
     </header>
     {inviteCount > 0 && <Link to="/invites" className="callout"><Mail size={19}/><span><strong>{inviteCount === 1 ? 'You have a pending invitation' : `You have ${inviteCount} pending invitations`}</strong>Accept to start checking guests in.</span><ArrowRight size={17}/></Link>}
-    {error && <div className="alert error" role="alert">{error} <button className="link-button" onClick={() => { setLoading(true); setReload(n => n + 1); }}>Try again</button></div>}
+    {error && <div className="alert error" role="alert"><span>{error} <button className="link-button" onClick={() => { setLoading(true); setReload(n => n + 1); }}>Try again</button></span></div>}
     {loading ? <div className="event-grid" aria-busy="true" aria-label="Loading events">{[0, 1, 2].map(i => <div key={i} className="event-card skeleton"/>)}</div>
     : !events.length && !error ? <EmptyState icon={<CalendarPlus size={26}/>} title="Create your first event"
         action={<Link className="button primary" to="/events/new"><Plus size={17}/>New event</Link>}>
