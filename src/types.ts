@@ -1,9 +1,9 @@
-/** The signed-in account. `admin` marks a legacy organiser profile with access to every event. */
-export interface Profile { user_id: string; email: string; admin: boolean }
+/** The signed-in account. */
+export interface Profile { user_id: string; email: string }
 export interface EventRecord {
   id: string; name: string; event_date: string; timezone: string; venue: string | null;
   archived_at: string | null; created_by: string; created_at: string;
-  /** True for the event's creator (and administrators): undo, exports, staff and reconciliation. */
+  /** True for the event's creator: undo, exports, staff and reconciliation. */
   can_manage: boolean; attendee_count: number; checked_in_count: number;
 }
 export interface Attendee {

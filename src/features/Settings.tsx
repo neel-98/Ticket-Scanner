@@ -29,7 +29,7 @@ export function Settings() {
     <div className="settings-grid">
       <section className="panel">
         <h2 className="panel-title"><UserRound size={18}/>Account</h2>
-        <dl className="detail-list"><div><dt>Email</dt><dd>{profile.email}</dd></div>{profile.admin && <div><dt>Role</dt><dd>Administrator · can see every event</dd></div>}</dl>
+        <dl className="detail-list"><div><dt>Email</dt><dd>{profile.email}</dd></div></dl>
         <button className="button secondary" onClick={() => void signOut()}><LogOut size={16}/>Sign out</button>
       </section>
       <section className="panel">

@@ -89,7 +89,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; resetKey?: s
     if (!this.state.error) return this.props.children;
     return <EmptyState icon={<AlertTriangle size={26}/>} title="Something went wrong"
       action={<button className="button secondary" onClick={() => window.location.reload()}>Reload page</button>}>
-      This page hit an unexpected error. Reloading usually fixes it. If it keeps happening, let your administrator know.
+      This page hit an unexpected error. Reloading usually fixes it. If it keeps happening, sign out and back in.
     </EmptyState>;
   }
 }

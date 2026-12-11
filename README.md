@@ -30,7 +30,7 @@ Open the URL printed by Vite (normally http://localhost:5173). The app needs a S
 For how accounts, invitations and permissions work day to day, see [ACCOUNT_SETUP.md](ACCOUNT_SETUP.md).
 
 1. Create a Supabase project.
-2. Run the SQL files in `supabase/migrations/` in filename order in the project's SQL Editor. They create tables, RLS policies, grants and transactional functions. For an existing installation, apply only migrations that have not been run yet: `202610200001_event_management.sql` (creator-only event management) and `202612100001_self_service.sql` (self-service sign-up, per-event permissions and email invitations).
+2. Run the SQL files in `supabase/migrations/` in filename order in the project's SQL Editor. They create tables, RLS policies, grants and transactional functions. For an existing installation, apply only migrations that have not been run yet: `202610200001_event_management.sql` (creator-only event management) and `202612100001_self_service.sql` (self-service sign-up, per-event permissions and email invitations) and `202612110001_strict_event_isolation.sql` (removes the administrator role so every event is private to its creator and staff).
 3. In Authentication → Sign In / Providers, **enable “Allow new users to sign up”** for the Email provider. People create their own accounts from the app's sign-in screen.
 4. In the same place, **keep “Confirm email” switched on**. Invitations are matched to the address a person has confirmed, so this is what stops someone signing up with another person's email to take their invitation. With it off, the database treats every new address as confirmed.
 5. Supabase's built-in email service is rate-limited and intended for testing. Before real use, configure your own SMTP provider under Authentication → Emails so confirmation, invitation and password-reset emails arrive reliably.
@@ -58,7 +58,7 @@ The publishable key is public frontend configuration. Never use a secret/service
 - **Check-in staff** can see that event's guest list and check guests in by scan or manually. They cannot undo, export, download tickets, invite others or change the event. The same account can be staff on one event and organiser of another.
 - The organiser can **revoke** an open invitation or **remove** a staff member at any time; access ends immediately. Staff changes are disabled while an event is archived.
 
-Upgrading an existing installation keeps everything working: existing events stay with their creators, assigned check-in staff keep their events, and accounts with an `organiser` row in `staff_profiles` remain administrators who can see and manage attendance for every event. Setting `active = false` on a `staff_profiles` row still disables that account.
+There is no administrator role: no account can see an event unless it created the event or accepted an invitation to it. Existing events stay with their creators and assigned check-in staff keep their events. Setting `active = false` on an account's `staff_profiles` row disables it everywhere.
 
 ## Import your ticket spreadsheet
 
