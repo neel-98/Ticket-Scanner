@@ -1,37 +1,83 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router';
-import { ArrowRight, CalendarDays, Check, MapPin, Plus, Search, Ticket, Users } from 'lucide-react';
+import { ArrowRight, CalendarDays, CalendarPlus, Mail, MapPin, Plus, Search, Users } from 'lucide-react';
 import { useApp } from '../app/context';
 import { listEvents, message } from '../lib/supabase';
-import { demoEvents } from '../lib/demo';
+import { EmptyState, formatDate } from '../components/ui';
 import type { EventRecord } from '../types';
 
+type Tab = 'upcoming' | 'past' | 'archived' | 'all';
+const tabs: [Tab, string][] = [['upcoming', 'Upcoming'], ['past', 'Past'], ['archived', 'Archived'], ['all', 'All']];
+
 export function Dashboard() {
-  const { demo, profile } = useApp();
+  const { inviteCount } = useApp();
   const [events, setEvents] = useState<EventRecord[]>([]); const [error, setError] = useState('');
   const [loading, setLoading] = useState(true); const [query, setQuery] = useState('');
-  const [tab, setTab] = useState('all'); const [reload, setReload] = useState(0);
+  const [tab, setTab] = useState<Tab>('upcoming'); const [reload, setReload] = useState(0);
   useEffect(() => {
     let active = true;
-    (demo ? Promise.resolve(demoEvents) : listEvents()).then(data => { if (active) { setEvents(data); setError(''); } }).catch(e => { if (active) setError(message(e)); }).finally(() => { if (active) setLoading(false); });
+    listEvents().then(data => { if (active) { setEvents(data); setError(''); } })
+      .catch(e => { if (active) setError(message(e)); })
+      .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [demo, reload]);
+  }, [reload]);
   const today = new Date().toLocaleDateString('en-CA');
-  const filtered = events.filter(e => e.name.toLowerCase().includes(query.toLowerCase()) && (tab === 'all' || (tab === 'upcoming' ? e.event_date >= today && !e.archived_at : tab === 'past' ? e.event_date < today && !e.archived_at : !!e.archived_at)));
-  const total = events.reduce((n, e) => n + Number(e.attendee_count), 0);
-  const checked = events.reduce((n, e) => n + Number(e.checked_in_count), 0);
+  const inTab = (e: EventRecord, t: Tab) => t === 'all' || (t === 'archived' ? !!e.archived_at
+    : !e.archived_at && (t === 'upcoming' ? e.event_date >= today : e.event_date < today));
+  const counts = Object.fromEntries(tabs.map(([t]) => [t, events.filter(e => inTab(e, t)).length])) as Record<Tab, number>;
+  const filtered = events.filter(e => inTab(e, tab) && [e.name, e.venue ?? ''].some(s => s.toLowerCase().includes(query.trim().toLowerCase())))
+    // Upcoming events read soonest first; everything else most recent first, as the server returns them.
+    .sort((a, b) => tab === 'upcoming' ? a.event_date.localeCompare(b.event_date) : 0);
+  const active = events.filter(e => !e.archived_at);
+  const total = active.reduce((n, e) => n + Number(e.attendee_count), 0);
+  const checked = active.reduce((n, e) => n + Number(e.checked_in_count), 0);
   return <>
-    <div className="page-heading"><div><span className="eyebrow">THE WELCOME STARTS HERE</span><h1>Your events<span className="green">.</span></h1><p className="muted">A little preparation. A seamless arrival.</p></div>{profile.role === 'organiser' && <Link className="button primary" to="/events/new"><Plus size={18}/> Create event</Link>}</div>
-    <div className="stats-grid"><Stat label="TOTAL EVENTS" value={events.length} icon={<CalendarDays/>} detail="All your gatherings, in one place"/><Stat label="REGISTERED GUESTS" value={total} icon={<Users/>} detail="Ready for a warm welcome"/><Stat label="CHECKED IN" value={checked} icon={<Check/>} detail="Arrivals confirmed and recorded"/></div>
-    <section className="events-section"><div className="section-heading"><h2>Event overview <span className="count-pill">{events.length}</span></h2><span className="muted small">Choose an event to open your check-in desk</span></div><div className="toolbar"><div className="tabs" aria-label="Filter events">{['all', 'upcoming', 'past', 'archived'].map(t => <button key={t} className={tab === t ? 'selected' : ''} onClick={() => setTab(t)}>{t === 'all' ? 'All events' : t.charAt(0).toUpperCase() + t.slice(1)}</button>)}</div><div className="search-field"><Search size={17}/><input aria-label="Search events" placeholder="Search events…" value={query} onChange={e => setQuery(e.target.value)}/></div></div>
-    {error && <div className="alert error" role="alert">{error} <button onClick={() => setReload(n => n + 1)}>Retry</button></div>}
-    {loading ? <div className="empty">Loading your events…</div> : filtered.length ? <div className="event-grid">{filtered.map((event, i) => <EventCard key={event.id} event={event} index={i}/>)}</div> : <div className="empty"><CalendarDays size={35}/><h3>{query ? 'No matching events' : 'Your next event starts here'}</h3><p>{profile.role === 'organiser' ? 'Create an event and import your attendee list.' : 'Your organiser will assign events to your account.'}</p></div>}
-    </section><div className="help-strip"><span className="help-icon"><Ticket size={22}/></span><div><strong>Already have your tickets? You’re ready.</strong><p>Import your Excel or CSV attendee list. Use your existing QR codes at the door.</p></div><Link to={profile.role === 'organiser' ? '/events/new' : '/'}>Let’s get started <ArrowRight size={17}/></Link></div>
+    <header className="page-header">
+      <div><h1>Events</h1><p className="muted">Events you organise and events you’re helping with.</p></div>
+      <Link className="button primary" to="/events/new"><Plus size={17}/>New event</Link>
+    </header>
+    {inviteCount > 0 && <Link to="/invites" className="callout"><Mail size={19}/><span><strong>{inviteCount === 1 ? 'You have a pending invitation' : `You have ${inviteCount} pending invitations`}</strong>Accept to start checking guests in.</span><ArrowRight size={17}/></Link>}
+    {error && <div className="alert error" role="alert">{error} <button className="link-button" onClick={() => { setLoading(true); setReload(n => n + 1); }}>Try again</button></div>}
+    {loading ? <div className="event-grid" aria-busy="true" aria-label="Loading events">{[0, 1, 2].map(i => <div key={i} className="event-card skeleton"/>)}</div>
+    : !events.length && !error ? <EmptyState icon={<CalendarPlus size={26}/>} title="Create your first event"
+        action={<Link className="button primary" to="/events/new"><Plus size={17}/>New event</Link>}>
+        Add the event details, import your guest list from Excel or CSV, then invite your door team. Events you’re invited to will also appear here.
+      </EmptyState>
+    : <>
+      <div className="stat-row">
+        <Stat label="Active events" value={active.length}/>
+        <Stat label="Guests" value={total}/>
+        <Stat label="Checked in" value={checked} detail={total ? `${Math.round(checked / total * 100)}%` : undefined}/>
+      </div>
+      <div className="toolbar">
+        <div className="segmented" role="tablist" aria-label="Filter events">{tabs.map(([t, label]) => <button key={t} role="tab" aria-selected={tab === t} className={tab === t ? 'selected' : ''} onClick={() => setTab(t)}>{label}<span className="segmented-count">{counts[t]}</span></button>)}</div>
+        <label className="search"><Search size={16}/><input type="search" aria-label="Search events" placeholder="Search events" value={query} onChange={e => setQuery(e.target.value)}/></label>
+      </div>
+      {filtered.length ? <div className="event-grid">{filtered.map(event => <EventCard key={event.id} event={event} today={today}/>)}</div>
+        : <EmptyState icon={<CalendarDays size={26}/>} title={query ? 'No matching events' : `No ${tab === 'all' ? '' : tab + ' '}events`}>{query ? 'Try a different search.' : tab === 'upcoming' ? 'Past and archived events are in the other tabs.' : undefined}</EmptyState>}
+    </>}
   </>;
 }
-function Stat({ label, value, icon, detail }: { label: string; value: number; icon: React.ReactNode; detail: string }) { return <div className="stat-card"><div><span className="stat-label">{label}</span><strong>{value.toLocaleString()}</strong><small>{detail}</small></div><span className="stat-icon">{icon}</span></div>; }
-function EventCard({ event, index }: { event: EventRecord; index: number }) {
+
+function Stat({ label, value, detail }: { label: string; value: number; detail?: string }) {
+  return <div className="stat"><span>{label}</span><strong>{value.toLocaleString()}{detail && <small>{detail}</small>}</strong></div>;
+}
+
+function EventCard({ event, today }: { event: EventRecord; today: string }) {
   const date = new Date(event.event_date + 'T12:00:00');
-  const percent = event.attendee_count ? Math.round(event.checked_in_count / event.attendee_count * 100) : 0;
-  return <Link to={`/events/${event.id}`} className="event-card"><div className={`event-art art-${index % 3}`}><div className="art-orbit"/><div className="art-orbit second"/><span className="art-caption">{index % 3 === 0 ? 'COME TOGETHER' : index % 3 === 1 ? 'GOOD COMPANY' : 'MOMENTS THAT MATTER'}</span><span className="date-tile"><strong>{date.getDate()}</strong><small>{date.toLocaleDateString(undefined, { month: 'short' }).toUpperCase()}</small></span><span className="event-badge">{event.archived_at ? 'Archived' : event.checked_in_count > 0 ? 'Check-in started' : 'Upcoming'}</span></div><div className="event-card-body"><h3>{event.name}</h3><p><CalendarDays size={14}/>{date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}</p><p><MapPin size={14}/>{event.venue || 'Venue to be confirmed'}</p><div className="attendance-label"><span><strong>{event.checked_in_count}</strong> / {event.attendee_count} checked in</span><strong>{percent}%</strong></div><div className="progress"><span style={{ width: `${percent}%` }}/></div><div className="card-bottom"><span><Users size={15}/>{event.attendee_count} guests</span><strong>Open event <ArrowRight size={16}/></strong></div></div></Link>;
+  const total = Number(event.attendee_count); const checked = Number(event.checked_in_count);
+  const percent = total ? Math.round(checked / total * 100) : 0;
+  const status = event.archived_at ? ['Archived', 'neutral'] : event.event_date === today ? ['Today', 'live'] : event.event_date < today ? ['Past', 'neutral'] : ['Upcoming', 'info'];
+  return <Link to={`/events/${event.id}`} className="event-card">
+    <div className="event-card-top">
+      <span className="date-tile" aria-hidden="true"><small>{date.toLocaleDateString(undefined, { month: 'short' })}</small><strong>{date.getDate()}</strong></span>
+      <div className="event-card-title"><h3>{event.name}</h3><p>{formatDate(event.event_date)}</p></div>
+    </div>
+    <p className="event-card-meta"><MapPin size={14}/>{event.venue || 'No venue'}</p>
+    <div className="badges"><span className={`badge ${status[1]}`}>{status[0]}</span>{!event.can_manage && <span className="badge accent">Check-in staff</span>}</div>
+    <div className="event-card-progress">
+      <div className="progress-label"><span><Users size={14}/>{checked.toLocaleString()} of {total.toLocaleString()} checked in</span><strong>{percent}%</strong></div>
+      <div className="progress" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="Checked in"><span style={{ width: `${percent}%` }}/></div>
+    </div>
+  </Link>;
 }

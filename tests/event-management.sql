@@ -44,7 +44,9 @@ begin
     '[{"name":"Alex Morgan","ticket_code":"00123"},{"name":"Maya Patel","ticket_code":"AbC","email":null}]', gen_random_uuid());
   perform pg_temp.assert_true((select count(*) = 2 and count(email) = 0 from public.attendees where attendees.event_id = event_id), 'missing/null emails save successfully');
   perform pg_temp.assert_true((select created_by = owner_id from public.list_events() e where e.id = event_id), 'list_events returns creator');
-  perform public.assign_event_staff(event_id, staff_id, true);
+  reset role;
+  insert into public.event_staff values(event_id, staff_id);
+  set local role authenticated;
   outcome := public.check_in_ticket(event_id, '00123', gen_random_uuid(), 'manual');
   perform pg_temp.assert_true(outcome->>'status' = 'checked_in', 'active event permits check-in');
   select id into guest_id from public.attendees where attendees.event_id = event_id and ticket_code = '00123';
@@ -57,9 +59,10 @@ begin
   perform pg_temp.assert_true((select archived_at = archived_time from public.events where id = event_id), 'repeat archive preserves timestamp');
   perform pg_temp.expect_error(format('select public.check_in_ticket(%L, %L, %L, %L)', event_id, 'AbC', gen_random_uuid(), 'manual'), 'Archived events are read-only');
   perform pg_temp.expect_error(format('select public.undo_check_in(%L, 3, %L)', guest_id, gen_random_uuid()), 'Archived events are read-only');
-  perform pg_temp.expect_error(format('select public.assign_event_staff(%L, %L, false)', event_id, staff_id), 'Event unavailable or archived');
+  perform pg_temp.expect_error(format('select public.remove_event_staff(%L, %L)', event_id, staff_id), 'Event unavailable or archived');
+  perform pg_temp.expect_error(format('select public.invite_event_staff(%L, %L)', event_id, 'new@example.com'), 'Event unavailable or archived');
 
-  -- A different organiser can view the event, but cannot manage its lifecycle.
+  -- A legacy administrator (organiser profile) can view the event, but cannot manage its lifecycle.
   perform set_config('request.jwt.claim.sub', other_id::text, true);
   other_event_id := public.import_event('Keep this event', current_date, 'UTC', null,
     '[{"name":"Other Guest","ticket_code":"00123","email":"other@example.com"}]', gen_random_uuid());
@@ -70,17 +73,18 @@ begin
 
   perform set_config('request.jwt.claim.sub', staff_id::text, true);
   foreach action in array array['archive', 'unarchive', 'delete'] loop
-    perform pg_temp.expect_error(format('select public.%I(%L)', action || '_event', event_id), 'Organiser access required');
+    perform pg_temp.expect_error(format('select public.%I(%L)', action || '_event', event_id), 'only its creator');
   end loop;
-  perform pg_temp.assert_true((select count(*) = 1 from public.list_events()), 'staff list remains restricted to assigned events');
+  perform pg_temp.assert_true((select count(*) = 1 and not bool_or(can_manage) from public.list_events()), 'staff list remains restricted to assigned events');
 
   reset role;
   update public.staff_profiles set active = false where user_id = owner_id;
   perform set_config('request.jwt.claim.sub', owner_id::text, true);
   set local role authenticated;
   foreach action in array array['archive', 'unarchive', 'delete'] loop
-    perform pg_temp.expect_error(format('select public.%I(%L)', action || '_event', event_id), 'Organiser access required');
+    perform pg_temp.expect_error(format('select public.%I(%L)', action || '_event', event_id), 'Active account required');
   end loop;
+  perform pg_temp.assert_true((select count(*) = 0 from public.list_events()), 'inactive account sees no events');
   reset role;
   update public.staff_profiles set active = true where user_id = owner_id;
   set local role authenticated;
@@ -89,8 +93,11 @@ begin
   perform pg_temp.assert_true((select archived_at is null from public.events where id = event_id), 'creator can unarchive repeatedly');
   outcome := public.check_in_ticket(event_id, 'AbC', gen_random_uuid(), 'manual');
   perform pg_temp.assert_true(outcome->>'status' = 'checked_in', 'unarchive re-enables check-in');
-  perform public.assign_event_staff(event_id, staff_id, false);
-  perform public.assign_event_staff(event_id, staff_id, true);
+  perform public.remove_event_staff(event_id, staff_id);
+  perform pg_temp.assert_true(not exists(select 1 from public.event_staff where event_staff.event_id = event_id), 'creator can remove staff');
+  reset role;
+  insert into public.event_staff values(event_id, staff_id);
+  set local role authenticated;
   perform public.archive_event(event_id);
   perform public.delete_event(event_id);
   reset role;
