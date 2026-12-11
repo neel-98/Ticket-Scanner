@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router';
-import { Archive, ArchiveRestore, ArrowLeft, CalendarDays, Copy, Download, FileDown, Globe2, Mail, MapPin, Printer, QrCode, RefreshCw, ScanLine, Search, Send, Trash2, Undo2, UserMinus, UserPlus, Users, X } from 'lucide-react';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router';
+import { Archive, ArchiveRestore, ArrowLeft, CalendarDays, Copy, Download, FileDown, Globe2, Mail, MapPin, Printer, QrCode, RefreshCw, ScanLine, Search, Send, Settings as SettingsIcon, Trash2, Undo2, UserMinus, UserPlus, Users, X } from 'lucide-react';
 import { useApp } from '../app/context';
 import { client, checkIn, getAttendees, inviteLink, inviteStaff, listEventTeam, listEvents, message, removeStaff, revokeInvite } from '../lib/supabase';
 import { downloadCsv, formatTime, printList } from '../lib/exports';
@@ -9,9 +9,10 @@ import { EmptyState, Modal, formatDate, useConfirm } from '../components/ui';
 import type { Attendee, EventRecord, TeamMember } from '../types';
 const Scanner = lazy(() => import('./Scanner').then(module => ({ default: module.Scanner })));
 const PAGE_SIZE = 50;
+type Tab = 'guests' | 'staff' | 'reports' | 'settings';
 
 export function EventPage() {
-  const { eventId } = useParams(); const { profile } = useApp(); const navigate = useNavigate(); const confirm = useConfirm();
+  const { eventId } = useParams(); const [params, setParams] = useSearchParams(); const { profile } = useApp(); const navigate = useNavigate(); const confirm = useConfirm();
   const [event, setEvent] = useState<EventRecord | null>(null); const [attendees, setAttendees] = useState<Attendee[]>([]);
   const [loading, setLoading] = useState(true); const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(''); const [notice, setNotice] = useState('');
@@ -36,6 +37,14 @@ export function EventPage() {
     } catch (e) { setError(message(e)); } finally { setLoading(false); setRefreshing(false); }
   }, [eventId]);
   useEffect(() => { setEvent(null); setLoading(true); void refresh(); }, [refresh]);
+  // On narrow screens the tab strip scrolls sideways: keep the selected tab in view without moving the page.
+  useEffect(() => {
+    const centre = () => {
+      const selectedTab = document.querySelector<HTMLElement>('.page-tabs .selected'); const strip = selectedTab?.parentElement;
+      if (selectedTab && strip) strip.scrollLeft = selectedTab.offsetLeft - (strip.clientWidth - selectedTab.offsetWidth) / 2;
+    };
+    centre(); void document.fonts?.ready.then(centre); // tab widths change once the web font arrives
+  }, [params, loading]);
 
   // Organiser powers are per event: only its creator manages it; invited staff only check in.
   const organiser = !!event?.can_manage;
@@ -123,6 +132,21 @@ export function EventPage() {
   const total = Number(event.attendee_count); const checked = Number(event.checked_in_count);
   const percent = total ? Math.round(checked / total * 100) : 0;
   const staff = team.filter(t => t.kind === 'staff'); const invites = team.filter(t => t.kind === 'invite');
+  // Organisers get the event split into tabs, kept in the URL so a reload or shared link opens the same one.
+  const tabs: { id: Tab; label: string; icon: React.ReactNode; count?: number }[] = organiser ? [
+    { id: 'guests', label: 'Guests', icon: <Users size={16}/>, count: total },
+    { id: 'staff', label: 'Staff', icon: <UserPlus size={16}/>, count: staff.length + invites.length },
+    { id: 'reports', label: 'Reports & tickets', icon: <FileDown size={16}/> },
+    ...(creator ? [{ id: 'settings' as const, label: 'Settings', icon: <SettingsIcon size={16}/> }] : []),
+  ] : [];
+  const tab: Tab = tabs.find(t => t.id === params.get('tab'))?.id ?? 'guests';
+  const selectTab = (id: Tab) => setParams(id === 'guests' ? {} : { tab: id }, { replace: true });
+  const tabKeys = (e: React.KeyboardEvent) => {
+    const step = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0; if (!step) return;
+    e.preventDefault();
+    const next = tabs[(tabs.findIndex(t => t.id === tab) + step + tabs.length) % tabs.length];
+    selectTab(next.id); document.getElementById(`event-tab-${next.id}`)?.focus();
+  };
 
   return <>
     <Link className="back-link" to="/"><ArrowLeft size={16}/>Events</Link>
@@ -145,7 +169,11 @@ export function EventPage() {
       <div className="progress large" role="progressbar" aria-valuenow={percent} aria-valuemin={0} aria-valuemax={100} aria-label="Checked in"><span style={{ width: `${percent}%` }}/></div>
     </section>
 
-    <section className="panel">
+    {tabs.length > 0 && <div className="page-tabs" role="tablist" aria-label="Event sections" onKeyDown={tabKeys}>{tabs.map(t =>
+      <button key={t.id} id={`event-tab-${t.id}`} role="tab" aria-selected={tab === t.id} aria-controls="event-tab-panel" tabIndex={tab === t.id ? 0 : -1} className={tab === t.id ? 'selected' : ''} onClick={() => selectTab(t.id)}>{t.icon}{t.label}{t.count !== undefined && <span className="segmented-count">{t.count.toLocaleString()}</span>}</button>)}</div>}
+
+    <div id="event-tab-panel" className="tab-panel" role={tabs.length ? 'tabpanel' : undefined} aria-labelledby={tabs.length ? `event-tab-${tab}` : undefined}>
+    {tab === 'guests' && <section className="panel">
       <div className="panel-header"><h2>Guest list</h2><button className="icon-button" aria-label="Refresh guest list" title="Refresh" disabled={refreshing} onClick={() => void refresh()}><RefreshCw size={17} className={refreshing ? 'spin' : ''}/></button></div>
       <div className="toolbar">
         <div className="segmented" role="tablist" aria-label="Filter guests">{([['all', 'All', total], ['arrived', 'Checked in', checked], ['waiting', 'Not arrived', total - checked]] as const).map(([value, label, count]) =>
@@ -166,10 +194,9 @@ export function EventPage() {
       </table></div> : <EmptyState icon={<Users size={24}/>} title={search ? 'No guests match your search' : filter === 'arrived' ? 'No one has checked in yet' : 'Everyone has arrived'}/>}
       {filtered.length > PAGE_SIZE && <div className="pagination"><span>{currentPage * PAGE_SIZE + 1}–{Math.min((currentPage + 1) * PAGE_SIZE, filtered.length)} of {filtered.length.toLocaleString()}</span>
         <div><button className="button secondary small" disabled={currentPage === 0} onClick={() => setPage(currentPage - 1)}>Previous</button><button className="button secondary small" disabled={currentPage >= pages - 1} onClick={() => setPage(currentPage + 1)}>Next</button></div></div>}
-    </section>
+    </section>}
 
-    {organiser && <div className="event-columns">
-      <section className="panel">
+    {tab === 'staff' && <section className="panel narrow">
         <div className="panel-header"><h2>Check-in staff</h2><span className="muted small">{staff.length} on the team{invites.length ? ` · ${invites.length} invited` : ''}</span></div>
         <p className="muted small">Staff can view this guest list and check guests in. Only you can undo check-ins, download reports or change the event.</p>
         <form className="inline-form" onSubmit={e => { e.preventDefault(); const email = inviteEmail.trim().toLowerCase(); if (email) sendInvite(email); }}>
@@ -192,9 +219,9 @@ export function EventPage() {
           <span className="member-actions"><button type="button" className="icon-button danger" title="Remove from event" aria-label={`Remove ${s.email}`} disabled={busy || archived} onClick={() => void removeMember(s)}><UserMinus size={15}/></button></span>
         </li>)}</ul> : <p className="muted small">No staff yet. You can check guests in yourself.</p>}
         {archived && <p className="muted small">Unarchive the event to change its staff.</p>}
-      </section>
+    </section>}
 
-      <section className="panel">
+    {tab === 'reports' && <section className="panel narrow">
         <div className="panel-header"><h2>Reports & tickets</h2></div>
         <ul className="action-list">
           <li><span className="action-icon"><FileDown size={18}/></span><div><strong>Attendance report</strong><p>CSV of every guest with check-in status and time.</p></div><button className="button secondary small" disabled={!attendees.length} onClick={() => downloadCsv(event, attendees)}><Download size={15}/>CSV</button></li>
@@ -202,16 +229,16 @@ export function EventPage() {
           <li><span className="action-icon"><QrCode size={18}/></span><div><strong>QR tickets</strong><p>One PNG per guest, made in your browser, plus a file list for Power Automate.</p></div><button className="button secondary small" disabled={ticketProgress !== null || !attendees.length} onClick={() => void exportTickets()}>{ticketProgress ?? <><Download size={15}/>ZIP</>}</button></li>
         </ul>
         <p className="muted small">If you lose connection at the door, note admissions on the paper list. Afterwards, use Check in with the observed time to record them.</p>
-      </section>
-    </div>}
+    </section>}
 
-    {creator && <section className="panel danger-zone">
+    {tab === 'settings' && <section className="panel narrow danger-zone">
       <div className="panel-header"><h2>Event settings</h2></div>
       <ul className="action-list">
         <li><span className="action-icon">{archived ? <ArchiveRestore size={18}/> : <Archive size={18}/>}</span><div><strong>{archived ? 'Unarchive event' : 'Archive event'}</strong><p>{archived ? 'Enable check-ins and staff changes again.' : 'Make the event read-only once it’s over. You can undo this.'}</p></div><button className="button secondary small" disabled={busy} onClick={() => void setArchived(!archived)}>{archived ? 'Unarchive' : 'Archive'}</button></li>
         <li><span className="action-icon danger"><Trash2 size={18}/></span><div><strong>Delete event</strong><p>Permanently delete the guest list, staff and check-in history.</p></div><button className="button danger small" disabled={busy} onClick={() => setDeleting(true)}>Delete</button></li>
       </ul>
     </section>}
+    </div>
 
     {scanner && <Suspense fallback={<div className="page-loading"><span className="spinner"/>Opening scanner…</div>}><Scanner event={event} onClose={() => setScanner(false)} onSaved={() => void refresh()}/></Suspense>}
     {selected && <Modal title={undo ? 'Undo check-in?' : 'Check in guest'} busy={busy} onClose={() => setSelected(null)}>
